@@ -495,11 +495,16 @@ function hydratePayslipResponse(
   };
 }
 
+const DEFAULT_NETLIFY_ORIGIN = 'https://cashlog-dano.netlify.app';
+
 function getScanEndpoint(remoteApiBase?: string): string {
   if (remoteApiBase?.trim()) {
     return `${remoteApiBase.trim().replace(/\/$/, '')}/api/scan`;
   }
-  return '/api/scan';
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('netlify.app')) {
+    return '/api/scan';
+  }
+  return `${DEFAULT_NETLIFY_ORIGIN}/api/scan`;
 }
 
 export async function analyzeReceiptInput(params: {

@@ -53,9 +53,32 @@ Reglas:
 - irpfPercent = Porcentaje de retención IRPF (ej. 14.5).
 - socialSecurityAmount = Suma de aportaciones del trabajador a la Seguridad Social (contingencias comunes + desempleo + formación + MEI).`;
 
+const ALLOWED_ORIGINS = new Set([
+  'https://cashlog-dano.netlify.app',
+  'https://dano913.github.io',
+  'http://127.0.0.1:5175',
+  'http://localhost:5175',
+  'http://localhost:5173',
+]);
+
+function corsHeaders(req: Request): Record<string, string> {
+  const origin = req.headers.get('origin') ?? '';
+  const allowOrigin = ALLOWED_ORIGINS.has(origin) ? origin : 'https://cashlog-dano.netlify.app';
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    Vary: 'Origin',
+  };
+}
+
 export default async function handler(req: Request, _context: Context): Promise<Response> {
+  const cors = corsHeaders(req);
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: cors });
+  }
   if (req.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed' }, { status: 405 });
+    return Response.json({ error: 'Method not allowed' }, { status: 405, headers: cors });
   }
 
   const hasGateway = Boolean(
@@ -68,7 +91,7 @@ export default async function handler(req: Request, _context: Context): Promise<
           'Netlify AI Gateway no activo todavía en este entorno. Despliega una vez en Netlify o añade tu clave Gemini opcional en Ajustes.',
         gatewayInactive: true,
       },
-      { status: 503 }
+      { status: 503, headers: cors }
     );
   }
 
@@ -76,15 +99,15 @@ export default async function handler(req: Request, _context: Context): Promise<
   try {
     body = (await req.json()) as ScanRequestBody;
   } catch {
-    return Response.json({ error: 'JSON inválido' }, { status: 400 });
+    return Response.json({ error: 'JSON inválido' }, { status: 400, headers: cors });
   }
 
   const { mode, mimeType, base64Data, rawText, todayISO } = body;
   if (mode !== 'receipt' && mode !== 'payslip') {
-    return Response.json({ error: 'Modo no válido' }, { status: 400 });
+    return Response.json({ error: 'Modo no válido' }, { status: 400, headers: cors });
   }
   if (!base64Data && !rawText?.trim()) {
-    return Response.json({ error: 'Falta imagen, PDF o texto para analizar' }, { status: 400 });
+    return Response.json({ error: 'Falta imagen, PDF o texto para analizar' }, { status: 400, headers: cors });
   }
 
   try {
@@ -123,13 +146,13 @@ export default async function handler(req: Request, _context: Context): Promise<
     const cleaned = text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
     const data = JSON.parse(cleaned) as unknown;
 
-    return Response.json({ ok: true, mode, data });
+    return Response.json({ ok: true, mode, data }, { status: 200, headers: cors });
   } catch (err) {
     return Response.json(
       {
         error: err instanceof Error ? err.message : 'Error al procesar con IA',
       },
-      { status: 500 }
+      { status: 500, headers: cors }
     );
   }
 }

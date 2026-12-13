@@ -1,12 +1,16 @@
 import type { FinanceAppState } from '../types/finance';
 
 const SYNC_PREFIX = 'CASHLOG1:';
+const DEFAULT_NETLIFY_ORIGIN = 'https://cashlog-dano.netlify.app';
 
 function getSyncEndpoint(remoteApiBase?: string): string {
   if (remoteApiBase?.trim()) {
     return `${remoteApiBase.trim().replace(/\/$/, '')}/api/sync`;
   }
-  return '/api/sync';
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('netlify.app')) {
+    return '/api/sync';
+  }
+  return `${DEFAULT_NETLIFY_ORIGIN}/api/sync`;
 }
 
 export async function encodeSyncCode(state: FinanceAppState): Promise<string> {

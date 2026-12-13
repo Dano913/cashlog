@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <rect width="256" height="256" rx="56" fill="#09090b"/>
+  <rect x="16" y="16" width="224" height="224" rx="44" fill="url(#bg)" stroke="#27272a" stroke-width="4"/>
+  <!-- Corner scan brackets -->
+  <path d="M52 76V60a12 12 0 0 1 12-12h16M176 48h16a12 12 0 0 1 12 12v16M204 180v16a12 12 0 0 1-12 12h-16M80 208H64a12 12 0 0 1-12-12v-16" stroke="#10b981" stroke-width="10" stroke-linecap="round"/>
+  <!-- Receipt / Wallet symbol -->
+  <path d="M82 82h92v96l-15-10-15 10-16-10-16 10-15-10-15 10V82Z" fill="#18181b" stroke="#f59e0b" stroke-width="9" stroke-linejoin="round"/>
+  <path d="M104 110h48M104 132h32" stroke="#e4e4e7" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="152" cy="132" r="6" fill="#10b981"/>
+  <defs>
+    <linearGradient id="bg" x1="24" y1="24" x2="232" y2="232" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#18181b"/>
+      <stop offset="1" stop-color="#09090b"/>
+    </linearGradient>
+  </defs>
+</svg>

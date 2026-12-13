@@ -18,7 +18,7 @@ export interface ParsedReceiptDraft {
   total: number;
   defaultCategory: ExpenseCategory;
   items: ReceiptLineItem[];
-  sourceEngine: 'netlify-ai' | 'gemini-direct' | 'offline-parser' | 'demo';
+  sourceEngine: 'netlify-ai' | 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
 }
 
 export interface ParsedPayslipDraft {
@@ -32,7 +32,7 @@ export interface ParsedPayslipDraft {
   socialSecurityAmount: number;
   bonusesAmount: number;
   notes: string;
-  sourceEngine: 'netlify-ai' | 'gemini-direct' | 'offline-parser' | 'demo';
+  sourceEngine: 'netlify-ai' | 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
 }
 
 const RECEIPT_PROMPT = `Analiza este ticket de compra, factura o recibo en español y devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta (sin bloques markdown):
@@ -140,6 +140,18 @@ export async function prepareFileForScan(
     };
     reader.readAsDataURL(file);
   });
+}
+
+/** Lazy-loads Tesseract.js Spanish OCR for camera photos when no cloud AI key is configured */
+export async function extractImageTextOCR(imageSource: string | File): Promise<string> {
+  const { createWorker } = await import('tesseract.js');
+  const worker = await createWorker('spa');
+  try {
+    const ret = await worker.recognize(imageSource);
+    return ret.data.text ?? '';
+  } finally {
+    await worker.terminate();
+  }
 }
 
 /** Lazy-loads pdfjs-dist only when parsing a digital PDF locally */
@@ -589,7 +601,27 @@ export async function analyzeReceiptInput(params: {
     };
   }
 
-  // 3. Offline parser (digital PDFs / pasted receipt text)
+  // 3. Local OCR for camera photos / images when no AI Gateway or Gemini key is active
+  if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
+    try {
+      const ocrText = await extractImageTextOCR(previewUrl ?? params.file!);
+      if (ocrText.trim()) {
+        const parsed = parseReceiptTextOffline(ocrText, todayISO);
+        return {
+          draft: { ...parsed, sourceEngine: 'local-ocr' },
+          previewUrl,
+          warning:
+            parsed.items.length === 0
+              ? 'OCR local completado, pero la foto tenía poco contraste. Puedes añadir una clave Gemini gratuita en Ajustes para visión IA avanzada o editar las líneas aquí.'
+              : undefined,
+        };
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 4. Offline parser (digital PDFs / pasted receipt text)
   if (extractedText) {
     return {
       draft: parseReceiptTextOffline(extractedText, todayISO),
@@ -597,7 +629,7 @@ export async function analyzeReceiptInput(params: {
     };
   }
 
-  // 4. Image uploaded locally without AI Gateway or Gemini key yet -> return editable blank template next to image preview
+  // 5. Fallback editable template next to image preview
   return {
     draft: {
       merchant: '',
@@ -609,7 +641,7 @@ export async function analyzeReceiptInput(params: {
     },
     previewUrl,
     warning:
-      'Para leer fotos automáticamente con IA, despliega la app en Netlify (AI Gateway integrado sin claves) o pega una clave gratuita de Gemini en Ajustes. Con PDFs digitales de Mercadona/Carrefour o texto pegado funciona también 100 % offline.',
+      'No se detectó texto nítido en la imagen. Puedes rellenar las líneas viendo el ticket al lado o pegar una clave gratuita de Gemini en Ajustes para lectura IA.',
   };
 }
 
@@ -695,7 +727,23 @@ export async function analyzePayslipInput(params: {
     };
   }
 
-  // 3. Offline PDF/text parser
+  // 3. Local OCR for payslip photos when no AI Gateway or Gemini key is active
+  if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
+    try {
+      const ocrText = await extractImageTextOCR(previewUrl ?? params.file!);
+      if (ocrText.trim()) {
+        const parsed = parsePayslipTextOffline(ocrText, todayISO);
+        return {
+          draft: { ...parsed, sourceEngine: 'local-ocr' },
+          previewUrl,
+        };
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 4. Offline PDF/text parser
   if (extractedText) {
     return {
       draft: parsePayslipTextOffline(extractedText, todayISO),

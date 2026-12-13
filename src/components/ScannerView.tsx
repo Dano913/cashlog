@@ -134,7 +134,9 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
             ? 'Netlify AI Gateway'
             : draft.sourceEngine === 'gemini-direct'
             ? 'Gemini IA'
-            : 'Lector local';
+            : draft.sourceEngine === 'local-ocr'
+            ? 'OCR en Español'
+            : 'Lector PDF/Texto';
         setFeedback({
           type: 'ok',
           msg: `Ticket leído con ${engineLabel}: ${draft.items.length} productos detectados. Revisa y guarda.`,

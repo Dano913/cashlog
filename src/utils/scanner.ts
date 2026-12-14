@@ -811,6 +811,35 @@ function hydratePayslipResponse(
   };
 }
 
+function extractJSONFromModelText(rawText: string): Record<string, unknown> {
+  const withoutThink = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const withoutFences = withoutThink.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+  try {
+    return JSON.parse(withoutFences) as Record<string, unknown>;
+  } catch {
+    const start = withoutFences.indexOf('{');
+    const end = withoutFences.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(withoutFences.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('La IA no devolvió un JSON válido.');
+  }
+}
+
+async function discoverGroqVisionModels(apiKey: string): Promise<string[]> {
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/models', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { data?: Array<{ id?: string }> };
+    const ids = (json.data ?? []).map((m) => m.id ?? '').filter(Boolean);
+    return ids.filter((id) => /qwen.*(27b|vl|3\.)|vision|llama-4/i.test(id));
+  } catch {
+    return [];
+  }
+}
+
 /** Calls OpenAI-compatible vision chat completions (Groq gsk_*, OpenRouter sk-or-*, OpenAI sk-*) */
 async function runOpenAICompatibleVisionJSON(params: {
   endpoint: string;
@@ -860,8 +889,7 @@ async function runOpenAICompatibleVisionJSON(params: {
         choices?: Array<{ message?: { content?: string } }>;
       };
       const rawText = data.choices?.[0]?.message?.content?.trim() ?? '';
-      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
-      return JSON.parse(cleaned) as Record<string, unknown>;
+      return extractJSONFromModelText(rawText);
     } catch (err) {
       lastErr = err;
     }
@@ -881,18 +909,36 @@ async function runMultimodalAI(params: {
   const apiKey = params.rawApiKey.trim();
 
   if (apiKey.startsWith('gsk_')) {
-    return runOpenAICompatibleVisionJSON({
-      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-      apiKey,
-      models: [
-        'meta-llama/llama-4-scout-17b-16e-instruct',
-        'meta-llama/llama-4-maverick-17b-128e-instruct',
-      ],
-      prompt: params.prompt,
-      mimeType: params.mimeType,
-      base64Data: params.base64Data,
-      extractedText: params.extractedText,
-    });
+    const baseModels = ['qwen/qwen3.8-27b', 'meta-llama/llama-4-scout-17b-16e-instruct'];
+    try {
+      return await runOpenAICompatibleVisionJSON({
+        endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+        apiKey,
+        models: baseModels,
+        prompt: params.prompt,
+        mimeType: params.mimeType,
+        base64Data: params.base64Data,
+        extractedText: params.extractedText,
+      });
+    } catch {
+      const discovered = (await discoverGroqVisionModels(apiKey)).filter(
+        (m) => !baseModels.includes(m)
+      );
+      if (discovered.length > 0) {
+        return runOpenAICompatibleVisionJSON({
+          endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+          apiKey,
+          models: discovered,
+          prompt: params.prompt,
+          mimeType: params.mimeType,
+          base64Data: params.base64Data,
+          extractedText: params.extractedText,
+        });
+      }
+      throw new Error(
+        'Ningún modelo de visión disponible en tu cuenta de Groq respondió. Prueba a recargar o revisa tu clave.'
+      );
+    }
   }
 
   if (apiKey.startsWith('sk-or-')) {

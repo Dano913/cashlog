@@ -142,12 +142,68 @@ export async function prepareFileForScan(
   });
 }
 
-/** Lazy-loads Tesseract.js Spanish OCR for camera photos when no cloud AI key is configured */
-export async function extractImageTextOCR(imageSource: string | File): Promise<string> {
+/** Creates a high-contrast grayscale copy of a photo to improve paper-receipt OCR accuracy */
+async function preprocessImageForOCR(dataUrl: string): Promise<string> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => resolve(dataUrl);
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0);
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      // Convert to grayscale and boost contrast for thermal receipt ink
+      const contrast = 1.45;
+      const intercept = 128 * (1 - contrast);
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const v = Math.max(0, Math.min(255, lum * contrast + intercept));
+        d[i] = v;
+        d[i + 1] = v;
+        d[i + 2] = v;
+      }
+      ctx.putImageData(imgData, 0, 0);
+      resolve(canvas.toDataURL('image/png'));
+    };
+    img.src = dataUrl;
+  });
+}
+
+/** Lazy-loads Tesseract.js Spanish OCR for camera photos when no Gemini key is configured */
+export async function extractImageTextOCR(
+  imageSource: string | File,
+  onProgress?: (msg: string) => void
+): Promise<string> {
+  onProgress?.('Iniciando motor OCR en español...');
   const { createWorker } = await import('tesseract.js');
-  const worker = await createWorker('spa');
+  const source =
+    typeof imageSource === 'string' && imageSource.startsWith('data:image/')
+      ? await preprocessImageForOCR(imageSource)
+      : imageSource;
+
+  const worker = await createWorker('spa', 1, {
+    logger: (m) => {
+      if (!onProgress) return;
+      const pct = Math.round((m.progress ?? 0) * 100);
+      if (m.status === 'loading tesseract core') {
+        onProgress(`Cargando motor OCR (${pct}%)...`);
+      } else if (m.status === 'loading language traineddata') {
+        onProgress(`Descargando diccionario español (${pct}%)...`);
+      } else if (m.status === 'recognizing text') {
+        onProgress(`Leyendo texto del ticket (${pct}%)...`);
+      }
+    },
+  });
+
   try {
-    const ret = await worker.recognize(imageSource);
+    const ret = await worker.recognize(source);
     return ret.data.text ?? '';
   } finally {
     await worker.terminate();
@@ -257,7 +313,9 @@ export function parseReceiptTextOffline(
     /\b(total|subtotal|iva|base imponible|tarjeta|efectivo|cambio|entregado|iva incluido|factura simplificada|telefono|nif|cif)\b/i;
 
   for (const line of lines) {
-    const totalMatch = line.match(/\btotal(?:\s*\(€\)|\s*a\s*pagar)?\s*[:\s]*(\d+[.,]\d{2})\b/i);
+    const totalMatch = line.match(
+      /\b(?:total|importe|a\s*pagar)(?:\s*\(€\)|\s*eur|\s*a\s*pagar)?\s*[:\s]*(\d{1,4}[.,]\d{2})\b/i
+    );
     if (totalMatch) {
       const val = parseSpanishNumber(totalMatch[1]);
       if (val > explicitTotal) explicitTotal = val;
@@ -265,9 +323,10 @@ export function parseReceiptTextOffline(
     }
     if (ignoreRe.test(line)) continue;
 
-    // Pattern A (Mercadona style): "2 PECHUGA POLLO 4,50 9,00" or "1 LECHE ENTERA 1,15"
+    // Pattern A (Mercadona / Lidl / Carrefour style, tolerating trailing tax letter A/B or €):
+    // "2 PECHUGA POLLO 4,50 9,00" or "1 LECHE ENTERA 1,15 A"
     const mMercadona = line.match(
-      /^(\d+)\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-\s]{3,45}?)\s+(?:(\d+[.,]\d{2})\s+)?(\d+[.,]\d{2})\s*€?$/
+      /^(\d+)\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-\s]{3,48}?)\s+(?:(\d+[.,]\d{2})\s+)?(\d+[.,]\d{2})\s*(?:€|EUR|[A-Z])?$/
     );
     if (mMercadona) {
       const qty = Math.max(1, Number(mMercadona[1]) || 1);
@@ -296,9 +355,9 @@ export function parseReceiptTextOffline(
       }
     }
 
-    // Pattern B: "PRODUCTO .... 3,45"
+    // Pattern B: "PRODUCTO .... 3,45" (with optional trailing tax code A/B or €)
     const mGeneric = line.match(
-      /^([A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-\s]{2,45}?)\s+(?:x(\d+)\s+)?(\d+[.,]\d{2})\s*€?$/
+      /^([A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-\s]{2,48}?)\s+(?:[xX](\d+)\s+)?(\d+[.,]\d{2})\s*(?:€|EUR|[A-Z])?$/
     );
     if (mGeneric) {
       const name = mGeneric[1].trim();
@@ -511,7 +570,13 @@ export async function analyzeReceiptInput(params: {
   file?: File | null;
   rawText?: string;
   geminiApiKey?: string;
-}): Promise<{ draft: ParsedReceiptDraft; previewUrl: string | null; warning?: string }> {
+  onProgress?: (status: string) => void;
+}): Promise<{
+  draft: ParsedReceiptDraft;
+  previewUrl: string | null;
+  rawExtractedText?: string;
+  warning?: string;
+}> {
   const todayISO = toISODate();
   let mimeType: string | undefined;
   let base64Data: string | undefined;
@@ -519,12 +584,14 @@ export async function analyzeReceiptInput(params: {
   let extractedText = params.rawText?.trim() ?? '';
 
   if (params.file) {
+    params.onProgress?.('Preparando imagen / documento...');
     const prep = await prepareFileForScan(params.file);
     mimeType = prep.mimeType;
     base64Data = prep.base64Data;
     previewUrl = prep.previewUrl;
 
     if (mimeType === 'application/pdf' && !extractedText) {
+      params.onProgress?.('Extrayendo texto del PDF...');
       try {
         extractedText = await extractPdfTextOffline(params.file);
       } catch {
@@ -535,6 +602,7 @@ export async function analyzeReceiptInput(params: {
 
   // 1. Direct Gemini multimodal AI (if user configured optional local Gemini API key)
   if (params.geminiApiKey?.trim()) {
+    params.onProgress?.('Analizando con Gemini IA multimodal...');
     const genAI = new GoogleGenAI({ apiKey: params.geminiApiKey.trim() });
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { text: `${RECEIPT_PROMPT}\nFecha actual: ${todayISO}` },
@@ -558,26 +626,41 @@ export async function analyzeReceiptInput(params: {
     return {
       draft: hydrateReceiptResponse(parsed, todayISO, 'gemini-direct'),
       previewUrl,
+      rawExtractedText: extractedText || undefined,
     };
   }
 
   // 2. Local Spanish OCR for camera photos / images
   if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
     try {
-      const ocrText = await extractImageTextOCR(previewUrl ?? params.file!);
+      const ocrText = await extractImageTextOCR(previewUrl ?? params.file!, params.onProgress);
       if (ocrText.trim()) {
         const parsed = parseReceiptTextOffline(ocrText, todayISO);
         return {
           draft: { ...parsed, sourceEngine: 'local-ocr' },
           previewUrl,
+          rawExtractedText: ocrText,
           warning:
             parsed.items.length === 0
-              ? 'OCR local completado, pero la foto tenía poco contraste. Puedes añadir una clave Gemini gratuita en Ajustes para visión IA avanzada o editar las líneas aquí.'
+              ? 'OCR completado, pero el ticket tenía poco contraste para detectar líneas automáticas. Puedes revisar el texto leído, editar las líneas o añadir tu clave Gemini gratuita en Ajustes.'
               : undefined,
         };
       }
-    } catch {
-      // Fall through
+    } catch (err) {
+      return {
+        draft: {
+          merchant: '',
+          date: todayISO,
+          total: 0,
+          defaultCategory: 'supermercado',
+          items: [],
+          sourceEngine: 'local-ocr',
+        },
+        previewUrl,
+        warning: `No se pudo cargar el motor OCR local (${
+          err instanceof Error ? err.message : 'error de red'
+        }). Comprueba tu conexión o añade una clave Gemini en Ajustes.`,
+      };
     }
   }
 
@@ -586,6 +669,7 @@ export async function analyzeReceiptInput(params: {
     return {
       draft: parseReceiptTextOffline(extractedText, todayISO),
       previewUrl,
+      rawExtractedText: extractedText,
     };
   }
 
@@ -609,6 +693,7 @@ export async function analyzePayslipInput(params: {
   file?: File | null;
   rawText?: string;
   geminiApiKey?: string;
+  onProgress?: (status: string) => void;
 }): Promise<{ draft: ParsedPayslipDraft; previewUrl: string | null; warning?: string }> {
   const todayISO = toISODate();
   let mimeType: string | undefined;
@@ -617,12 +702,14 @@ export async function analyzePayslipInput(params: {
   let extractedText = params.rawText?.trim() ?? '';
 
   if (params.file) {
+    params.onProgress?.('Preparando documento de nómina...');
     const prep = await prepareFileForScan(params.file);
     mimeType = prep.mimeType;
     base64Data = prep.base64Data;
     previewUrl = prep.previewUrl;
 
     if (mimeType === 'application/pdf' && !extractedText) {
+      params.onProgress?.('Extrayendo texto de la nómina PDF...');
       try {
         extractedText = await extractPdfTextOffline(params.file);
       } catch {
@@ -633,6 +720,7 @@ export async function analyzePayslipInput(params: {
 
   // 1. Optional client Gemini API key
   if (params.geminiApiKey?.trim()) {
+    params.onProgress?.('Analizando nómina con Gemini IA...');
     const genAI = new GoogleGenAI({ apiKey: params.geminiApiKey.trim() });
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { text: `${PAYSLIP_PROMPT}\nFecha actual: ${todayISO}` },
@@ -662,7 +750,7 @@ export async function analyzePayslipInput(params: {
   // 2. Local Spanish OCR for payslip photos
   if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
     try {
-      const ocrText = await extractImageTextOCR(previewUrl ?? params.file!);
+      const ocrText = await extractImageTextOCR(previewUrl ?? params.file!, params.onProgress);
       if (ocrText.trim()) {
         const parsed = parsePayslipTextOffline(ocrText, todayISO);
         return {

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   ArrowUpRight,
@@ -16,6 +16,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
+import { CameraModal } from './CameraModal';
 import {
   EXPENSE_CATEGORIES,
   GROCERY_GROUP_META,
@@ -69,13 +70,15 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
 
   const [mode, setMode] = useState<'receipt' | 'payslip' | 'quick'>('receipt');
   const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<string>('');
+  const [cameraTarget, setCameraTarget] = useState<'receipt' | 'payslip' | null>(null);
+  const [ocrDebugText, setOcrDebugText] = useState<string>('');
+  const [showOcrText, setShowOcrText] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'warn' | 'err'; msg: string } | null>(
     null
   );
 
   // --- RECEIPT STATE ---
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pastedReceiptText, setPastedReceiptText] = useState('');
@@ -90,7 +93,6 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
   const [hasDraftReceipt, setHasDraftReceipt] = useState(false);
 
   // --- PAYSLIP STATE ---
-  const payslipFileRef = useRef<HTMLInputElement>(null);
   const [payCompany, setPayCompany] = useState('');
   const [payDate, setPayDate] = useState(() => toISODate());
   const [payMonth, setPayMonth] = useState(() => toISODate().slice(0, 7));
@@ -111,13 +113,18 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
   // --- RECEIPT HANDLERS ---
   const processReceiptFile = async (file: File) => {
     setScanning(true);
+    setScanProgress('Preparando imagen...');
     setFeedback(null);
+    setOcrDebugText('');
+    setShowOcrText(false);
     try {
-      const { draft, previewUrl, warning } = await analyzeReceiptInput({
+      const { draft, previewUrl, rawExtractedText, warning } = await analyzeReceiptInput({
         file,
         geminiApiKey: state.settings.geminiApiKey,
+        onProgress: (msg) => setScanProgress(msg),
       });
       setReceiptPreviewUrl(previewUrl);
+      setOcrDebugText(rawExtractedText ?? '');
       setRecMerchant(draft.merchant || 'Supermercado');
       setRecDate(draft.date);
       setRecCategory(draft.defaultCategory);
@@ -146,6 +153,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
       });
     } finally {
       setScanning(false);
+      setScanProgress('');
     }
   };
 
@@ -274,11 +282,13 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
   // --- PAYSLIP HANDLERS ---
   const processPayslipFile = async (file: File) => {
     setScanning(true);
+    setScanProgress('Preparando nómina...');
     setFeedback(null);
     try {
       const { draft, warning } = await analyzePayslipInput({
         file,
         geminiApiKey: state.settings.geminiApiKey,
+        onProgress: (msg) => setScanProgress(msg),
       });
       setPayCompany(draft.company);
       setPayDate(draft.date);
@@ -305,6 +315,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
       });
     } finally {
       setScanning(false);
+      setScanProgress('');
     }
   };
 
@@ -486,35 +497,14 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
             }}
             className="rounded-2xl border-2 border-dashed border-zinc-800 hover:border-emerald-500/50 bg-zinc-900/60 p-6 text-center transition"
           >
-            <input
-              ref={cameraInputRef}
-              type="file"
-              accept="image/*"
-              capture="environment"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void processReceiptFile(f);
-                e.target.value = '';
-              }}
-            />
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,application/pdf,.pdf"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void processReceiptFile(f);
-                e.target.value = '';
-              }}
-            />
-
             {scanning ? (
               <div className="py-6 flex flex-col items-center gap-3">
                 <Loader2 className="w-8 h-8 text-emerald-400 animate-spin" />
                 <p className="text-sm font-bold text-white">
-                  Analizando ticket y clasificando productos y caducidades...
+                  {scanProgress || 'Analizando ticket y clasificando productos...'}
+                </p>
+                <p className="text-[11px] text-zinc-400">
+                  La primera vez que usas OCR local descarga el diccionario español (~5 s) y luego queda en caché.
                 </p>
               </div>
             ) : (
@@ -527,27 +517,34 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
                     Fotografía el ticket o arrastra aquí un PDF / Imagen
                   </h3>
                   <p className="text-xs text-zinc-400 mt-1 max-w-lg mx-auto">
-                    Compatible con fotos de cámara en móvil y tickets digitales en PDF (Mercadona, Lidl, Carrefour, facturas).
+                    Compatible con cámara en directo (PC y móvil), fotos de galería y tickets digitales en PDF (Mercadona, Lidl, Carrefour).
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => cameraInputRef.current?.click()}
+                    onClick={() => setCameraTarget('receipt')}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs sm:text-sm transition cursor-pointer"
                   >
                     <Camera className="w-4 h-4" />
-                    Hacer Foto
+                    Abrir Cámara / Hacer Foto
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold text-xs sm:text-sm transition cursor-pointer"
-                  >
+
+                  <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold text-xs sm:text-sm transition cursor-pointer">
                     <Upload className="w-4 h-4" />
-                    Subir PDF o Imagen
-                  </button>
+                    <span>Subir PDF o Imagen</span>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf,.pdf"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void processReceiptFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={() => setShowPasteBox((v) => !v)}
@@ -835,6 +832,23 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
                   </div>
                 </div>
 
+                {ocrDebugText && (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowOcrText((v) => !v)}
+                      className="text-[11px] text-zinc-400 hover:text-emerald-300 underline cursor-pointer"
+                    >
+                      {showOcrText ? 'Ocultar texto OCR leído' : 'Ver texto OCR leído'}
+                    </button>
+                    {showOcrText && (
+                      <pre className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-[11px] text-zinc-300 whitespace-pre-wrap max-h-40 overflow-y-auto font-mono">
+                        {ocrDebugText}
+                      </pre>
+                    )}
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-zinc-800">
                   <button
                     type="button"
@@ -873,22 +887,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
             }}
             className="lg:col-span-5 rounded-2xl border-2 border-dashed border-zinc-800 hover:border-amber-400/50 bg-zinc-900/60 p-6 flex flex-col items-center justify-center text-center gap-3"
           >
-            <input
-              ref={payslipFileRef}
-              type="file"
-              accept="application/pdf,image/*,.pdf"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void processPayslipFile(f);
-                e.target.value = '';
-              }}
-            />
-
             {scanning ? (
               <div className="py-8 flex flex-col items-center gap-2">
                 <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
-                <p className="text-sm font-bold text-white">Leyendo nómina...</p>
+                <p className="text-sm font-bold text-white">
+                  {scanProgress || 'Leyendo nómina...'}
+                </p>
               </div>
             ) : (
               <>
@@ -896,7 +900,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
                   <Briefcase className="w-6 h-6 text-amber-400" />
                 </div>
                 <h3 className="font-bold text-base text-white">
-                  Arrastra el PDF o foto de tu Nómina
+                  Arrastra el PDF o haz foto a tu Nómina
                 </h3>
                 <p className="text-xs text-zinc-400">
                   Extrae automáticamente Salario Bruto, Neto, retención de IRPF y cotización a la Seguridad Social.
@@ -904,12 +908,26 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
                 <div className="flex flex-wrap justify-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => payslipFileRef.current?.click()}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-xs sm:text-sm cursor-pointer"
+                    onClick={() => setCameraTarget('payslip')}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold text-xs sm:text-sm cursor-pointer"
                   >
-                    <Upload className="w-4 h-4" />
-                    Seleccionar Nómina
+                    <Camera className="w-4 h-4" />
+                    Foto Nómina
                   </button>
+                  <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold text-xs sm:text-sm cursor-pointer">
+                    <Upload className="w-4 h-4" />
+                    <span>Subir PDF / Foto</span>
+                    <input
+                      type="file"
+                      accept="application/pdf,image/*,.pdf"
+                      className="sr-only"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void processPayslipFile(f);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
                   <button
                     type="button"
                     onClick={() => {
@@ -1227,6 +1245,24 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
           </button>
         </form>
       )}
+
+      {/* Live WebRTC Camera Modal (PC webcam + Mobile rear/front camera + native fallback) */}
+      <CameraModal
+        open={cameraTarget !== null}
+        title={
+          cameraTarget === 'payslip'
+            ? 'Fotografiar Nómina'
+            : 'Fotografiar Ticket de Compra'
+        }
+        onClose={() => setCameraTarget(null)}
+        onCapture={(file) => {
+          if (cameraTarget === 'payslip') {
+            void processPayslipFile(file);
+          } else {
+            void processReceiptFile(file);
+          }
+        }}
+      />
     </div>
   );
 };

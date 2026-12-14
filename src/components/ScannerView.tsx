@@ -80,6 +80,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
 
   // --- RECEIPT STATE ---
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string | null>(null);
+  const [zoomPreview, setZoomPreview] = useState(false);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pastedReceiptText, setPastedReceiptText] = useState('');
   const [recMerchant, setRecMerchant] = useState('');
@@ -623,19 +624,35 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
               } gap-5 rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5`}
             >
               {receiptPreviewUrl && (
-                <div className="lg:col-span-4 space-y-2">
-                  <p className="text-xs font-semibold text-zinc-400">Vista previa del ticket</p>
-                  <div className="rounded-xl overflow-hidden border border-zinc-800 bg-zinc-950 max-h-[520px] overflow-y-auto">
+                <div className="lg:col-span-5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <p className="text-xs font-semibold text-zinc-400">Vista previa del ticket</p>
+                    <button
+                      type="button"
+                      onClick={() => setZoomPreview((z) => !z)}
+                      className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer"
+                    >
+                      {zoomPreview ? 'Ajustar (1×)' : 'Ampliar (2×)'}
+                    </button>
+                  </div>
+                  <div
+                    onClick={() => setZoomPreview((z) => !z)}
+                    className="rounded-xl overflow-auto border border-zinc-800 bg-zinc-950 max-h-[600px] cursor-zoom-in"
+                  >
                     <img
                       src={receiptPreviewUrl}
                       alt="Ticket escaneado"
-                      className="w-full h-auto object-contain"
+                      className={
+                        zoomPreview
+                          ? 'w-[180%] max-w-none h-auto'
+                          : 'w-full h-auto object-contain'
+                      }
                     />
                   </div>
                 </div>
               )}
 
-              <div className={receiptPreviewUrl ? 'lg:col-span-8 space-y-4' : 'space-y-4'}>
+              <div className={receiptPreviewUrl ? 'lg:col-span-7 space-y-4' : 'space-y-4'}>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div className="sm:col-span-1">
                     <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
@@ -729,106 +746,146 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
                   </label>
                 )}
 
-                {/* Products Table */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-zinc-200">
-                      Productos del ticket ({recItems.length})
-                    </span>
+                {/* Products List + Live Reconciliation */}
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-bold text-white">
+                        Productos ({recItems.length})
+                      </span>
+                      {Number(recTotal) > 0 && recItems.length > 0 && (() => {
+                        const diff = Number((Number(recTotal) - itemsSum).toFixed(2));
+                        const ok = Math.abs(diff) <= 0.05;
+                        return (
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums border ${
+                              ok
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                : 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                            }`}
+                          >
+                            {ok
+                              ? `✓ Cuadra (${formatEUR(itemsSum)})`
+                              : `Suma: ${formatEUR(itemsSum)} · Dif: ${diff > 0 ? '+' : ''}${formatEUR(diff)}`}
+                          </span>
+                        );
+                      })()}
+                    </div>
                     <button
                       type="button"
                       onClick={handleAddReceiptLine}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-emerald-300 cursor-pointer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-emerald-300 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      Añadir línea
+                      Añadir producto
                     </button>
                   </div>
 
-                  <div className="space-y-2 max-h-[360px] overflow-y-auto pr-1">
-                    {recItems.map((it) => (
-                      <div
-                        key={it.id}
-                        className="grid grid-cols-12 gap-2 items-center rounded-xl bg-zinc-950/70 border border-zinc-800/80 p-2.5 text-xs"
-                      >
-                        <input
-                          type="text"
-                          value={it.name}
-                          onChange={(e) => updateReceiptItem(it.id, { name: e.target.value })}
-                          placeholder="Producto (ej. Pechuga de pollo)"
-                          className="col-span-12 sm:col-span-4 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-100 focus:outline-none focus:border-emerald-500"
-                        />
-
-                        <input
-                          type="number"
-                          step="1"
-                          min="1"
-                          value={it.quantity}
-                          onChange={(e) =>
-                            updateReceiptItem(it.id, { quantity: Number(e.target.value) || 1 })
-                          }
-                          title="Cantidad"
-                          className="col-span-2 sm:col-span-1 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-center text-zinc-200 tabular-nums"
-                        />
-
-                        <input
-                          type="number"
-                          step="0.01"
-                          value={it.totalPrice || ''}
-                          onChange={(e) =>
-                            updateReceiptItem(it.id, { totalPrice: Number(e.target.value) || 0 })
-                          }
-                          placeholder="€"
-                          title="Importe línea (€)"
-                          className="col-span-4 sm:col-span-2 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-right font-semibold text-white tabular-nums"
-                        />
-
-                        <select
-                          value={it.group}
-                          onChange={(e) =>
-                            updateReceiptItem(it.id, {
-                              group: e.target.value as GroceryItemGroup,
-                            })
-                          }
-                          className="col-span-5 sm:col-span-3 rounded-lg bg-zinc-900 border border-zinc-800 px-2 py-1.5 text-zinc-200"
+                  <div className="space-y-2.5 max-h-[440px] overflow-y-auto pr-1">
+                    {recItems.map((it, idx) => {
+                      const gm = GROCERY_GROUP_META[it.group];
+                      return (
+                        <div
+                          key={it.id}
+                          className="rounded-xl bg-zinc-950/80 border border-zinc-800/90 p-3 space-y-2 hover:border-zinc-700 transition"
                         >
-                          {Object.entries(GROCERY_GROUP_META).map(([k, m]) => (
-                            <option key={k} value={k}>
-                              {m.label}
-                            </option>
-                          ))}
-                        </select>
+                          {/* Row 1: Index + Product Name + Price + Delete */}
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] font-bold text-zinc-500 w-5 text-right tabular-nums shrink-0">
+                              {idx + 1}.
+                            </span>
+                            <input
+                              type="text"
+                              value={it.name}
+                              onChange={(e) => updateReceiptItem(it.id, { name: e.target.value })}
+                              placeholder="Nombre del producto (ej. Pechuga de pollo)"
+                              className="flex-1 min-w-0 rounded-lg bg-zinc-900 border border-zinc-800 px-3 py-1.5 text-sm font-semibold text-white focus:outline-none focus:border-emerald-500"
+                            />
+                            <div className="relative w-24 shrink-0">
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={it.totalPrice || ''}
+                                onChange={(e) =>
+                                  updateReceiptItem(it.id, {
+                                    totalPrice: Number(e.target.value) || 0,
+                                  })
+                                }
+                                placeholder="0.00"
+                                title="Importe línea (€)"
+                                className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-2.5 pr-6 py-1.5 text-right text-sm font-extrabold text-emerald-400 tabular-nums focus:outline-none focus:border-emerald-500"
+                              />
+                              <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-zinc-500">
+                                €
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => removeReceiptItem(it.id)}
+                              className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-zinc-900 cursor-pointer shrink-0"
+                              title="Quitar línea"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
 
-                        <div className="col-span-12 sm:col-span-2 flex items-center justify-between sm:justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              updateReceiptItem(it.id, {
-                                isFresh: !it.isFresh,
-                                shelfLifeDays: !it.isFresh ? 5 : null,
-                              })
-                            }
-                            title="Marcar si es fresco para estimar caducidad en nevera"
-                            className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                              it.isFresh
-                                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
-                                : 'bg-zinc-900 border-zinc-800 text-zinc-500'
-                            }`}
-                          >
-                            {it.isFresh ? `+${it.shelfLifeDays ?? 5}d` : 'Seco'}
-                          </button>
+                          {/* Row 2: Qty + Category Pill + Freshness */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 pl-7 text-xs">
+                            <div className="flex items-center gap-2">
+                              <label className="inline-flex items-center gap-1 text-zinc-400">
+                                <span>Ud:</span>
+                                <input
+                                  type="number"
+                                  step="1"
+                                  min="1"
+                                  value={it.quantity}
+                                  onChange={(e) =>
+                                    updateReceiptItem(it.id, {
+                                      quantity: Number(e.target.value) || 1,
+                                    })
+                                  }
+                                  className="w-12 rounded-md bg-zinc-900 border border-zinc-800 px-1.5 py-0.5 text-center text-zinc-200 tabular-nums"
+                                />
+                              </label>
 
-                          <button
-                            type="button"
-                            onClick={() => removeReceiptItem(it.id)}
-                            className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
-                            title="Quitar línea"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                              <select
+                                value={it.group}
+                                onChange={(e) =>
+                                  updateReceiptItem(it.id, {
+                                    group: e.target.value as GroceryItemGroup,
+                                  })
+                                }
+                                className={`rounded-lg border px-2 py-0.5 text-[11px] font-semibold focus:outline-none ${gm.badgeClass}`}
+                              >
+                                {Object.entries(GROCERY_GROUP_META).map(([k, m]) => (
+                                  <option key={k} value={k} className="bg-zinc-900 text-zinc-100">
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateReceiptItem(it.id, {
+                                  isFresh: !it.isFresh,
+                                  shelfLifeDays: !it.isFresh ? 5 : null,
+                                })
+                              }
+                              title="Marcar si es fresco para estimar caducidad en nevera"
+                              className={`px-2.5 py-0.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                it.isFresh
+                                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                                  : 'bg-zinc-900 border-zinc-800 text-zinc-500'
+                              }`}
+                            >
+                              {it.isFresh ? `Fresco (+${it.shelfLifeDays ?? 5}d)` : 'Despensa / Seco'}
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 

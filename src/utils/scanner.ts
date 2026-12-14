@@ -35,16 +35,19 @@ export interface ParsedPayslipDraft {
   sourceEngine: 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
 }
 
-const RECEIPT_PROMPT = `Analiza este ticket de compra, factura o recibo en español y devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta (sin bloques markdown):
+const RECEIPT_PROMPT = `Eres un experto leyendo tickets de supermercado españoles (Mercadona, Lidl, Carrefour, Consum, Dia, Aldi, Alcampo, Eroski, restaurantes).
+Analiza la imagen o imágenes del ticket (si hay 2 imágenes, son la parte superior e inferior solapadas del MISMO ticket para que se lean con nitidez: combínalas en una sola lista SIN duplicar líneas repetidas en el solape).
+
+Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta (sin texto extra ni markdown):
 {
-  "merchant": "Nombre de la tienda o comercio (ej. Mercadona, Lidl, Carrefour, Repsol...)",
+  "merchant": "Nombre limpio de la tienda (ej. Mercadona, Lidl, Carrefour)",
   "date": "YYYY-MM-DD",
   "total": 0.00,
   "defaultCategory": "supermercado | comer_fuera | vivienda | transporte | hogar | ocio | suscripciones | salud | otros",
   "items": [
     {
-      "name": "Nombre limpio del producto",
-      "normalizedName": "nombre genérico corto en minúsculas sin marcas ni pesos variables",
+      "name": "Nombre completo y legible en español del producto (expande abreviaturas obvias, ej. PECH.POLLO -> Pechuga de pollo)",
+      "normalizedName": "nombre genérico corto en minúsculas sin marcas ni pesos (ej. pechuga de pollo, leche entera, huevos camperos)",
       "quantity": 1,
       "unitPrice": 0.00,
       "totalPrice": 0.00,
@@ -54,9 +57,13 @@ const RECEIPT_PROMPT = `Analiza este ticket de compra, factura o recibo en espa�
     }
   ]
 }
-Reglas:
-- isFresh = true SOLO para alimentos perecederos de nevera/frutero: carne fresca/pescado (3-4), pollo/pavo/ensalada bolsa (4-5), fruta/verdura fresca (6-8), embutido/queso fresco (10-14), yogures/huevos (21-25).
-- Arroz, pasta, conservas, aceite, leche UHT cerrada, congelados, snacks, limpieza o higiene: "isFresh": false y "shelfLifeDays": null.`;
+
+REGLAS CRÍTICAS DE PRECISIÓN:
+1. Lee TODOS Y CADA UNO de los productos del ticket de principio a fin, sin saltarte ninguno ni resumir.
+2. En productos al peso en 2 líneas (ej. "PLATANO" + "0,780 kg x 2,15 €/kg  1,68"), crea UN solo item con quantity=1, totalPrice=1.68 y unitPrice=1.68.
+3. En packs (ej. "2 YOGUR GRIEGO  1,85  3,70"), pon quantity=2, unitPrice=1.85, totalPrice=3.70.
+4. Verifica internamente que la suma de todos los totalPrice sea prácticamente igual al total del ticket (descontando posibles descuentos).
+5. isFresh = true SOLO para perecederos de nevera/frutero: carne picada/pescado (3), pollo/pavo/ensalada bolsa (5), fruta/verdura (7), embutido/queso fresco (11), yogures/huevos (21). Arroz, pasta, aceite, leche UHT, congelados, snacks, limpieza o higiene: isFresh=false, shelfLifeDays=null.`;
 
 const PAYSLIP_PROMPT = `Analiza esta nómina o recibo de salario en español y devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta (sin bloques markdown):
 {
@@ -840,25 +847,76 @@ async function discoverGroqVisionModels(apiKey: string): Promise<string[]> {
   }
 }
 
+/** Splits very tall receipts (height > 1.75 * width) into 2 crisp overlapping halves so vision models read every tiny line clearly */
+async function sliceTallImageForVision(
+  dataUrl: string
+): Promise<Array<{ mimeType: string; base64Data: string }>> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onerror = () => {
+      const comma = dataUrl.indexOf(',');
+      resolve([{ mimeType: 'image/jpeg', base64Data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl }]);
+    };
+    img.onload = () => {
+      const { width, height } = img;
+      // Normal aspect ratio -> single crisp image
+      if (height <= width * 1.75) {
+        const comma = dataUrl.indexOf(',');
+        resolve([{ mimeType: 'image/jpeg', base64Data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl }]);
+        return;
+      }
+
+      // Tall receipt -> 2 overlapping halves (0..56% and 44..100%)
+      const slices: Array<{ mimeType: string; base64Data: string }> = [];
+      const segments: Array<[number, number]> = [
+        [0, Math.round(height * 0.56)],
+        [Math.round(height * 0.44), height],
+      ];
+
+      for (const [y0, y1] of segments) {
+        const segH = Math.max(1, y1 - y0);
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = segH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+        ctx.drawImage(img, 0, y0, width, segH, 0, 0, width, segH);
+        const out = canvas.toDataURL('image/jpeg', 0.92);
+        const comma = out.indexOf(',');
+        slices.push({ mimeType: 'image/jpeg', base64Data: comma >= 0 ? out.slice(comma + 1) : out });
+      }
+
+      if (slices.length > 0) {
+        resolve(slices);
+      } else {
+        const comma = dataUrl.indexOf(',');
+        resolve([{ mimeType: 'image/jpeg', base64Data: comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl }]);
+      }
+    };
+    img.src = dataUrl;
+  });
+}
+
 /** Calls OpenAI-compatible vision chat completions (Groq gsk_*, OpenRouter sk-or-*, OpenAI sk-*) */
 async function runOpenAICompatibleVisionJSON(params: {
   endpoint: string;
   apiKey: string;
   models: string[];
   prompt: string;
-  mimeType?: string;
-  base64Data?: string;
+  images?: Array<{ mimeType: string; base64Data: string }>;
   extractedText?: string;
-}): Promise<Record<string, unknown>> {
+}): Promise<{ data: Record<string, unknown>; usedModel: string }> {
   const userContent: Array<
     { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
   > = [{ type: 'text', text: params.prompt }];
 
-  if (params.base64Data && params.mimeType?.startsWith('image/')) {
-    userContent.push({
-      type: 'image_url',
-      image_url: { url: `data:${params.mimeType};base64,${params.base64Data}` },
-    });
+  for (const img of params.images ?? []) {
+    if (img.base64Data && img.mimeType.startsWith('image/')) {
+      userContent.push({
+        type: 'image_url',
+        image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
+      });
+    }
   }
   if (params.extractedText) {
     userContent.push({ type: 'text', text: `\nTexto extraído:\n${params.extractedText}` });
@@ -866,32 +924,45 @@ async function runOpenAICompatibleVisionJSON(params: {
 
   let lastErr: unknown = null;
   for (const model of params.models) {
-    try {
-      const res = await fetch(params.endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${params.apiKey}`,
-        },
-        body: JSON.stringify({
+    // Try with json_object first, then without response_format if the provider rejects it on vision
+    for (const useJsonMode of [true, false]) {
+      try {
+        const body: Record<string, unknown> = {
           model,
           temperature: 0.1,
-          response_format: { type: 'json_object' },
+          max_completion_tokens: 4096,
           messages: [{ role: 'user', content: userContent }],
-        }),
-      });
+        };
+        if (useJsonMode) {
+          body.response_format = { type: 'json_object' };
+        }
 
-      if (!res.ok) {
-        const errTxt = await res.text().catch(() => '');
-        throw new Error(errTxt || `HTTP ${res.status}`);
+        const res = await fetch(params.endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${params.apiKey}`,
+          },
+          body: JSON.stringify(body),
+        });
+
+        if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
+          // If model doesn't exist, break inner loop immediately to try next model
+          if (res.status === 404 || /model_not_found|does not exist/i.test(errTxt)) {
+            lastErr = new Error(errTxt || `HTTP ${res.status}`);
+            break;
+          }
+          throw new Error(errTxt || `HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        const rawText = data.choices?.[0]?.message?.content?.trim() ?? '';
+        return { data: extractJSONFromModelText(rawText), usedModel: model };
+      } catch (err) {
+        lastErr = err;
       }
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string } }>;
-      };
-      const rawText = data.choices?.[0]?.message?.content?.trim() ?? '';
-      return extractJSONFromModelText(rawText);
-    } catch (err) {
-      lastErr = err;
     }
   }
 
@@ -904,9 +975,18 @@ async function runMultimodalAI(params: {
   prompt: string;
   mimeType?: string;
   base64Data?: string;
+  previewUrl?: string | null;
   extractedText?: string;
-}): Promise<Record<string, unknown>> {
+}): Promise<{ data: Record<string, unknown>; usedModel: string }> {
   const apiKey = params.rawApiKey.trim();
+
+  // For tall receipt photos, auto-slice into 2 crisp overlapping halves for dramatically better reading
+  let visionImages: Array<{ mimeType: string; base64Data: string }> = [];
+  if (params.previewUrl && params.mimeType?.startsWith('image/')) {
+    visionImages = await sliceTallImageForVision(params.previewUrl);
+  } else if (params.base64Data && params.mimeType) {
+    visionImages = [{ mimeType: params.mimeType, base64Data: params.base64Data }];
+  }
 
   if (apiKey.startsWith('gsk_')) {
     const baseModels = ['qwen/qwen3.8-27b', 'meta-llama/llama-4-scout-17b-16e-instruct'];
@@ -916,8 +996,7 @@ async function runMultimodalAI(params: {
         apiKey,
         models: baseModels,
         prompt: params.prompt,
-        mimeType: params.mimeType,
-        base64Data: params.base64Data,
+        images: visionImages,
         extractedText: params.extractedText,
       });
     } catch {
@@ -930,8 +1009,7 @@ async function runMultimodalAI(params: {
           apiKey,
           models: discovered,
           prompt: params.prompt,
-          mimeType: params.mimeType,
-          base64Data: params.base64Data,
+          images: visionImages,
           extractedText: params.extractedText,
         });
       }
@@ -947,8 +1025,7 @@ async function runMultimodalAI(params: {
       apiKey,
       models: ['google/gemini-2.5-flash', 'meta-llama/llama-4-scout'],
       prompt: params.prompt,
-      mimeType: params.mimeType,
-      base64Data: params.base64Data,
+      images: visionImages,
       extractedText: params.extractedText,
     });
   }
@@ -959,8 +1036,7 @@ async function runMultimodalAI(params: {
       apiKey,
       models: ['gpt-4o-mini', 'gpt-4o'],
       prompt: params.prompt,
-      mimeType: params.mimeType,
-      base64Data: params.base64Data,
+      images: visionImages,
       extractedText: params.extractedText,
     });
   }
@@ -971,8 +1047,8 @@ async function runMultimodalAI(params: {
   const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
     { text: params.prompt },
   ];
-  if (params.base64Data && params.mimeType) {
-    parts.push({ inlineData: { mimeType: params.mimeType, data: params.base64Data } });
+  for (const img of visionImages) {
+    parts.push({ inlineData: { mimeType: img.mimeType, data: img.base64Data } });
   }
   if (params.extractedText) {
     parts.push({ text: `\nTexto extraído:\n${params.extractedText}` });
@@ -988,11 +1064,7 @@ async function runMultimodalAI(params: {
         contents: [{ role: 'user', parts }],
         config: { responseMimeType: 'application/json', temperature: 0.1 },
       });
-      const cleaned = (result.text ?? '')
-        .replace(/^```json\s*/i, '')
-        .replace(/```\s*$/i, '')
-        .trim();
-      return JSON.parse(cleaned) as Record<string, unknown>;
+      return { data: extractJSONFromModelText(result.text ?? ''), usedModel: model };
     } catch (err) {
       lastErr = err;
     }
@@ -1037,12 +1109,13 @@ export async function analyzeReceiptInput(params: {
 
   // 1. Direct multimodal AI (Groq gsk_*, OpenRouter sk-or-*, OpenAI sk-*, or Gemini AIza*/AQ.*)
   if (params.geminiApiKey?.trim()) {
-    params.onProgress?.('Analizando ticket con IA de visión...');
-    const parsed = await runMultimodalAI({
+    params.onProgress?.('Analizando ticket en alta resolución con IA de visión...');
+    const { data: parsed } = await runMultimodalAI({
       rawApiKey: params.geminiApiKey,
       prompt: `${RECEIPT_PROMPT}\nFecha actual: ${todayISO}`,
       mimeType,
       base64Data,
+      previewUrl,
       extractedText: extractedText || undefined,
     });
     return {
@@ -1155,11 +1228,12 @@ export async function analyzePayslipInput(params: {
   // 1. Optional client multimodal AI key (Groq gsk_*, OpenRouter, OpenAI, or Gemini)
   if (params.geminiApiKey?.trim()) {
     params.onProgress?.('Analizando nómina con IA...');
-    const parsed = await runMultimodalAI({
+    const { data: parsed } = await runMultimodalAI({
       rawApiKey: params.geminiApiKey,
       prompt: `${PAYSLIP_PROMPT}\nFecha actual: ${todayISO}`,
       mimeType,
       base64Data,
+      previewUrl,
       extractedText: extractedText || undefined,
     });
     return {

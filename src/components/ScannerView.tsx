@@ -116,7 +116,6 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
       const { draft, previewUrl, warning } = await analyzeReceiptInput({
         file,
         geminiApiKey: state.settings.geminiApiKey,
-        remoteApiBase: state.settings.remoteApiBase,
       });
       setReceiptPreviewUrl(previewUrl);
       setRecMerchant(draft.merchant || 'Supermercado');
@@ -130,9 +129,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
         setFeedback({ type: 'warn', msg: warning });
       } else {
         const engineLabel =
-          draft.sourceEngine === 'netlify-ai'
-            ? 'Netlify AI Gateway'
-            : draft.sourceEngine === 'gemini-direct'
+          draft.sourceEngine === 'gemini-direct'
             ? 'Gemini IA'
             : draft.sourceEngine === 'local-ocr'
             ? 'OCR en Español'
@@ -282,7 +279,6 @@ export const ScannerView: React.FC<ScannerViewProps> = ({ onNavigate }) => {
       const { draft, warning } = await analyzePayslipInput({
         file,
         geminiApiKey: state.settings.geminiApiKey,
-        remoteApiBase: state.settings.remoteApiBase,
       });
       setPayCompany(draft.company);
       setPayDate(draft.date);

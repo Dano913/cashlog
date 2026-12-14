@@ -22,7 +22,7 @@ import type {
   UserSettings,
 } from '../types/finance';
 import { addDaysISO, toISODate, uid } from '../utils/format';
-import { pullCloudSync, pushCloudSync } from '../utils/sync';
+import { mergeFinanceStates, pullGistSync, pushGistSync } from '../utils/sync';
 
 const STORAGE_KEY = 'cashlog_finance_tracker_v1';
 
@@ -138,118 +138,137 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const syncCloud = useCallback(
     async (mode: 'push' | 'pull' | 'auto'): Promise<{ ok: boolean; msg: string }> => {
       const current = stateRef.current;
-      const syncKey = current.settings.syncKey?.trim() ?? '';
-      if (syncKey.length < 6) {
-        return { ok: false, msg: 'Configura una clave personal de al menos 6 caracteres.' };
+      const token = current.settings.githubToken?.trim() ?? '';
+      const gistId = current.settings.gistId?.trim() ?? '';
+
+      if (!token) {
+        return {
+          ok: false,
+          msg: 'Introduce tu Token de GitHub (permiso "gist") para sincronizar en GitHub Gist.',
+        };
       }
 
       setCloudSyncStatus('syncing');
 
-      if (mode === 'push') {
-        const res = await pushCloudSync(syncKey, current);
-        if (res.ok) {
+      // If no gistId yet, create a private Gist automatically
+      if (!gistId) {
+        const created = await pushGistSync(token, '', current);
+        if (created.ok && created.gistId) {
+          skipNextAutoPushRef.current = true;
+          setState((prev) => ({
+            ...prev,
+            settings: { ...prev.settings, gistId: created.gistId },
+          }));
           setCloudSyncStatus('synced');
-          const msg = 'Datos guardados en la nube correctamente.';
+          const msg = `Gist privado creado (${created.gistId.slice(0, 8)}…) y datos sincronizados.`;
           setCloudSyncMessage(msg);
           return { ok: true, msg };
         }
-        setCloudSyncStatus(res.unavailable ? 'idle' : 'error');
-        const msg = res.error ?? 'Error al subir a la nube.';
+        setCloudSyncStatus('error');
+        const msg = created.error ?? 'No se pudo crear el Gist en GitHub.';
+        setCloudSyncMessage(msg);
+        return { ok: false, msg };
+      }
+
+      if (mode === 'push') {
+        const res = await pushGistSync(token, gistId, current);
+        if (res.ok) {
+          setCloudSyncStatus('synced');
+          const msg = 'Datos guardados en tu GitHub Gist privado.';
+          setCloudSyncMessage(msg);
+          return { ok: true, msg };
+        }
+        setCloudSyncStatus('error');
+        const msg = res.error ?? 'Error al subir a GitHub Gist.';
         setCloudSyncMessage(msg);
         return { ok: false, msg };
       }
 
       if (mode === 'pull') {
-        const res = await pullCloudSync(syncKey, current.settings.remoteApiBase);
+        const res = await pullGistSync(token, gistId);
         if (res.ok && res.state) {
           skipNextAutoPushRef.current = true;
           setState((prev) => ({
             ...res.state!,
             settings: {
               ...res.state!.settings,
-              syncKey: prev.settings.syncKey,
+              githubToken: prev.settings.githubToken,
+              gistId: prev.settings.gistId || gistId,
               geminiApiKey: prev.settings.geminiApiKey,
-              remoteApiBase: prev.settings.remoteApiBase || res.state!.settings.remoteApiBase,
             },
           }));
           setCloudSyncStatus('synced');
-          const msg = 'Datos descargados desde la nube.';
+          const msg = 'Datos descargados desde tu GitHub Gist.';
           setCloudSyncMessage(msg);
           return { ok: true, msg };
         }
-        if (res.ok && res.notFound) {
-          setCloudSyncStatus('idle');
-          const msg = 'Aún no hay copia en la nube con esta clave. Pulsa "Subir a la nube" primero.';
-          setCloudSyncMessage(msg);
-          return { ok: false, msg };
-        }
-        setCloudSyncStatus(res.unavailable ? 'idle' : 'error');
-        const msg = res.error ?? 'No se pudo conectar con la nube.';
+        setCloudSyncStatus('error');
+        const msg = res.error ?? 'No se pudo leer el Gist.';
         setCloudSyncMessage(msg);
         return { ok: false, msg };
       }
 
-      // Auto mode: compare timestamps
-      const pullRes = await pullCloudSync(syncKey, current.settings.remoteApiBase);
-      if (!pullRes.ok) {
-        setCloudSyncStatus(pullRes.unavailable ? 'idle' : 'error');
-        const msg = pullRes.error ?? 'Nube no disponible.';
+      // Auto mode: smart 2-way merge PC <-> Mobile + push merged state
+      const pullRes = await pullGistSync(token, gistId);
+      if (!pullRes.ok || !pullRes.state) {
+        setCloudSyncStatus('error');
+        const msg = pullRes.error ?? 'Error al conectar con GitHub Gist.';
         setCloudSyncMessage(msg);
         return { ok: false, msg };
       }
-      if (pullRes.state && (pullRes.state.updatedAt ?? 0) > (current.updatedAt ?? 0)) {
-        skipNextAutoPushRef.current = true;
-        setState((prev) => ({
-          ...pullRes.state!,
-          settings: {
-            ...pullRes.state!.settings,
-            syncKey: prev.settings.syncKey,
-            geminiApiKey: prev.settings.geminiApiKey,
-            remoteApiBase: prev.settings.remoteApiBase || pullRes.state!.settings.remoteApiBase,
-          },
-        }));
-        setCloudSyncStatus('synced');
-        const msg = 'Sincronizado con los últimos cambios de otro dispositivo.';
-        setCloudSyncMessage(msg);
-        return { ok: true, msg };
-      }
 
-      const pushRes = await pushCloudSync(syncKey, current);
+      const merged = mergeFinanceStates(current, pullRes.state);
+      skipNextAutoPushRef.current = true;
+      setState(merged);
+
+      const pushRes = await pushGistSync(token, gistId, merged);
       if (pushRes.ok) {
         setCloudSyncStatus('synced');
-        const msg = 'Nube actualizada al día.';
+        const msg = 'Sincronizado con GitHub Gist (fusión PC ↔ Móvil al día).';
         setCloudSyncMessage(msg);
         return { ok: true, msg };
       }
-      setCloudSyncStatus(pushRes.unavailable ? 'idle' : 'error');
-      return { ok: false, msg: pushRes.error ?? 'Error al sincronizar.' };
+      setCloudSyncStatus('error');
+      return { ok: false, msg: pushRes.error ?? 'Error al guardar fusión en Gist.' };
     },
     []
   );
 
-  // Initial pull on boot if syncKey configured
+  // Initial sync on boot & window focus if GitHub Gist configured
   useEffect(() => {
-    const key = stateRef.current.settings.syncKey?.trim() ?? '';
-    if (stateRef.current.settings.autoCloudSync && key.length >= 6) {
+    const token = stateRef.current.settings.githubToken?.trim() ?? '';
+    const gistId = stateRef.current.settings.gistId?.trim() ?? '';
+    if (stateRef.current.settings.autoCloudSync && token && gistId) {
       void syncCloud('auto');
     }
+
+    const onFocus = () => {
+      const t = stateRef.current.settings.githubToken?.trim() ?? '';
+      const g = stateRef.current.settings.gistId?.trim() ?? '';
+      if (stateRef.current.settings.autoCloudSync && t && g) {
+        void syncCloud('auto');
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [syncCloud]);
 
   // Debounced auto-push on state changes
   useEffect(() => {
-    const key = state.settings.syncKey?.trim() ?? '';
-    if (!state.settings.autoCloudSync || key.length < 6) return;
+    const token = state.settings.githubToken?.trim() ?? '';
+    const gistId = state.settings.gistId?.trim() ?? '';
+    if (!state.settings.autoCloudSync || !token || !gistId) return;
     if (skipNextAutoPushRef.current) {
       skipNextAutoPushRef.current = false;
       return;
     }
     const timer = window.setTimeout(() => {
-      void pushCloudSync(key, stateRef.current).then((res) => {
+      void pushGistSync(token, gistId, stateRef.current).then((res) => {
         if (res.ok) setCloudSyncStatus('synced');
       });
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [state.updatedAt, state.settings.autoCloudSync, state.settings.syncKey]);
+  }, [state.updatedAt, state.settings.autoCloudSync, state.settings.githubToken, state.settings.gistId]);
 
   const receiptMap = useMemo(() => {
     const map = new Map<string, ReceiptRecord>();
@@ -285,6 +304,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setState((prev) => ({
       ...prev,
       updatedAt: Date.now(),
+      deletedIds: [...(prev.deletedIds ?? []).slice(-490), id],
       transactions: prev.transactions.filter((t) => t.id !== id),
     }));
   }, []);
@@ -442,12 +462,16 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const deletePayslip = useCallback((id: string) => {
-    setState((prev) => ({
-      ...prev,
-      updatedAt: Date.now(),
-      payslips: prev.payslips.filter((p) => p.id !== id),
-      transactions: prev.transactions.filter((t) => t.payslipId !== id),
-    }));
+    setState((prev) => {
+      const linkedIds = prev.transactions.filter((t) => t.payslipId === id).map((t) => t.id);
+      return {
+        ...prev,
+        updatedAt: Date.now(),
+        deletedIds: [...(prev.deletedIds ?? []).slice(-480), id, ...linkedIds],
+        payslips: prev.payslips.filter((p) => p.id !== id),
+        transactions: prev.transactions.filter((t) => t.payslipId !== id),
+      };
+    });
   }, []);
 
   const updatePantryItemStatus = useCallback(
@@ -531,6 +555,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setState((prev) => ({
       ...prev,
       updatedAt: Date.now(),
+      deletedIds: [...(prev.deletedIds ?? []).slice(-490), id],
       recurring: prev.recurring.filter((r) => r.id !== id),
     }));
   }, []);
@@ -619,9 +644,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...createEmptyState(),
       settings: {
         ...createEmptyState().settings,
-        syncKey: prev.settings.syncKey,
+        githubToken: prev.settings.githubToken,
+        gistId: prev.settings.gistId,
         geminiApiKey: prev.settings.geminiApiKey,
-        remoteApiBase: prev.settings.remoteApiBase,
       },
     }));
   }, []);
@@ -631,7 +656,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       ...stateRef.current,
       settings: {
         ...stateRef.current.settings,
-        syncKey: undefined,
+        githubToken: undefined,
         geminiApiKey: undefined,
       },
     };
@@ -645,9 +670,9 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       budgets: { ...DEFAULT_BUDGETS, ...(incoming.budgets ?? {}) },
       settings: {
         ...incoming.settings,
-        syncKey: prev.settings.syncKey,
+        githubToken: prev.settings.githubToken,
+        gistId: prev.settings.gistId || incoming.settings?.gistId,
         geminiApiKey: prev.settings.geminiApiKey,
-        remoteApiBase: prev.settings.remoteApiBase || incoming.settings?.remoteApiBase,
       },
     }));
   }, []);

@@ -18,7 +18,7 @@ export interface ParsedReceiptDraft {
   total: number;
   defaultCategory: ExpenseCategory;
   items: ReceiptLineItem[];
-  sourceEngine: 'netlify-ai' | 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
+  sourceEngine: 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
 }
 
 export interface ParsedPayslipDraft {
@@ -32,7 +32,7 @@ export interface ParsedPayslipDraft {
   socialSecurityAmount: number;
   bonusesAmount: number;
   notes: string;
-  sourceEngine: 'netlify-ai' | 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
+  sourceEngine: 'gemini-direct' | 'local-ocr' | 'offline-parser' | 'demo';
 }
 
 const RECEIPT_PROMPT = `Analiza este ticket de compra, factura o recibo en español y devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta (sin bloques markdown):
@@ -507,23 +507,10 @@ function hydratePayslipResponse(
   };
 }
 
-const DEFAULT_NETLIFY_ORIGIN = 'https://cashlog-dano.netlify.app';
-
-function getScanEndpoint(remoteApiBase?: string): string {
-  if (remoteApiBase?.trim()) {
-    return `${remoteApiBase.trim().replace(/\/$/, '')}/api/scan`;
-  }
-  if (typeof window !== 'undefined' && window.location.hostname.endsWith('netlify.app')) {
-    return '/api/scan';
-  }
-  return `${DEFAULT_NETLIFY_ORIGIN}/api/scan`;
-}
-
 export async function analyzeReceiptInput(params: {
   file?: File | null;
   rawText?: string;
   geminiApiKey?: string;
-  remoteApiBase?: string;
 }): Promise<{ draft: ParsedReceiptDraft; previewUrl: string | null; warning?: string }> {
   const todayISO = toISODate();
   let mimeType: string | undefined;
@@ -546,34 +533,7 @@ export async function analyzeReceiptInput(params: {
     }
   }
 
-  // 1. Try Netlify AI Gateway (/api/scan)
-  try {
-    const res = await fetch(getScanEndpoint(params.remoteApiBase), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'receipt',
-        mimeType,
-        base64Data,
-        rawText: extractedText || undefined,
-        todayISO,
-      }),
-    });
-
-    if (res.ok) {
-      const json = (await res.json()) as { data?: Record<string, unknown> };
-      if (json.data) {
-        return {
-          draft: hydrateReceiptResponse(json.data, todayISO, 'netlify-ai'),
-          previewUrl,
-        };
-      }
-    }
-  } catch {
-    // Fallback to client key or offline parser
-  }
-
-  // 2. Fallback to optional local Gemini API key
+  // 1. Direct Gemini multimodal AI (if user configured optional local Gemini API key)
   if (params.geminiApiKey?.trim()) {
     const genAI = new GoogleGenAI({ apiKey: params.geminiApiKey.trim() });
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
@@ -601,7 +561,7 @@ export async function analyzeReceiptInput(params: {
     };
   }
 
-  // 3. Local OCR for camera photos / images when no AI Gateway or Gemini key is active
+  // 2. Local Spanish OCR for camera photos / images
   if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
     try {
       const ocrText = await extractImageTextOCR(previewUrl ?? params.file!);
@@ -621,7 +581,7 @@ export async function analyzeReceiptInput(params: {
     }
   }
 
-  // 4. Offline parser (digital PDFs / pasted receipt text)
+  // 3. Offline parser (digital PDFs / pasted receipt text)
   if (extractedText) {
     return {
       draft: parseReceiptTextOffline(extractedText, todayISO),
@@ -629,7 +589,7 @@ export async function analyzeReceiptInput(params: {
     };
   }
 
-  // 5. Fallback editable template next to image preview
+  // 4. Fallback editable template next to image preview
   return {
     draft: {
       merchant: '',
@@ -649,7 +609,6 @@ export async function analyzePayslipInput(params: {
   file?: File | null;
   rawText?: string;
   geminiApiKey?: string;
-  remoteApiBase?: string;
 }): Promise<{ draft: ParsedPayslipDraft; previewUrl: string | null; warning?: string }> {
   const todayISO = toISODate();
   let mimeType: string | undefined;
@@ -672,34 +631,7 @@ export async function analyzePayslipInput(params: {
     }
   }
 
-  // 1. Try Netlify AI Gateway (/api/scan)
-  try {
-    const res = await fetch(getScanEndpoint(params.remoteApiBase), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode: 'payslip',
-        mimeType,
-        base64Data,
-        rawText: extractedText || undefined,
-        todayISO,
-      }),
-    });
-
-    if (res.ok) {
-      const json = (await res.json()) as { data?: Record<string, unknown> };
-      if (json.data) {
-        return {
-          draft: hydratePayslipResponse(json.data, todayISO, 'netlify-ai'),
-          previewUrl,
-        };
-      }
-    }
-  } catch {
-    // Fallback
-  }
-
-  // 2. Optional client Gemini API key
+  // 1. Optional client Gemini API key
   if (params.geminiApiKey?.trim()) {
     const genAI = new GoogleGenAI({ apiKey: params.geminiApiKey.trim() });
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
@@ -727,7 +659,7 @@ export async function analyzePayslipInput(params: {
     };
   }
 
-  // 3. Local OCR for payslip photos when no AI Gateway or Gemini key is active
+  // 2. Local Spanish OCR for payslip photos
   if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
     try {
       const ocrText = await extractImageTextOCR(previewUrl ?? params.file!);
@@ -743,7 +675,7 @@ export async function analyzePayslipInput(params: {
     }
   }
 
-  // 4. Offline PDF/text parser
+  // 3. Offline PDF/text parser
   if (extractedText) {
     return {
       draft: parsePayslipTextOffline(extractedText, todayISO),
@@ -767,6 +699,6 @@ export async function analyzePayslipInput(params: {
     },
     previewUrl,
     warning:
-      'Para leer fotos de nómina con IA, despliega en Netlify (AI Gateway) o añade tu clave Gemini en Ajustes. Con PDFs digitales de nómina funciona también offline.',
+      'Con PDFs digitales o fotos nítidas la lectura es automática. Si la foto es borrosa, puedes añadir tu clave gratuita de Gemini en Ajustes.',
   };
 }

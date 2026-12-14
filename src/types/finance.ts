@@ -111,15 +111,16 @@ export interface UserSettings {
   monthlyInvestmentTarget: number;
   autoSplitReceipts: boolean;
   autoCloudSync: boolean;
-  syncKey?: string;
-  remoteApiBase?: string;
-  geminiApiKey?: string; // Stored locally only (stripped before cloud sync)
+  githubToken?: string; // Stored locally only (stripped before Gist sync)
+  gistId?: string;
+  geminiApiKey?: string; // Stored locally only (stripped before Gist sync)
 }
 
 export interface FinanceAppState {
   version: number;
   updatedAt: number;
   hasDemoData?: boolean;
+  deletedIds?: string[];
   transactions: Transaction[];
   receipts: ReceiptRecord[];
   payslips: PayslipRecord[];

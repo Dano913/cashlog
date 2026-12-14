@@ -62,7 +62,9 @@ const CashLogShell: React.FC = () => {
   };
 
   const hasCloudSync = Boolean(
-    state.settings.autoCloudSync && (state.settings.syncKey?.trim().length ?? 0) >= 6
+    state.settings.autoCloudSync &&
+      state.settings.githubToken?.trim() &&
+      state.settings.gistId?.trim()
   );
 
   return (

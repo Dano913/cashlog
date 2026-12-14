@@ -34,8 +34,8 @@ export function createEmptyState(): FinanceAppState {
       monthlyInvestmentTarget: 500,
       autoSplitReceipts: true,
       autoCloudSync: true,
-      syncKey: '',
-      remoteApiBase: '',
+      githubToken: '',
+      gistId: '',
       geminiApiKey: '',
     },
   };
@@ -604,8 +604,8 @@ export function createInitialDemoState(): FinanceAppState {
       monthlyInvestmentTarget: 500,
       autoSplitReceipts: true,
       autoCloudSync: true,
-      syncKey: '',
-      remoteApiBase: '',
+      githubToken: '',
+      gistId: '',
       geminiApiKey: '',
     },
   };

@@ -353,13 +353,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
           <div>
             <label className="block text-[11px] font-semibold text-zinc-400 mb-1 flex items-center gap-1">
               <KeyRound className="w-3 h-3 text-amber-400" />
-              Clave Gemini IA (opcional, guardada solo en este dispositivo)
+              Clave IA Visión (Groq gsk_*, Gemini, OpenRouter u OpenAI)
             </label>
             <input
               type="password"
               value={state.settings.geminiApiKey ?? ''}
               onChange={(e) => updateSettings({ geminiApiKey: e.target.value })}
-              placeholder="Sin clave usa OCR Español + Lector PDF local"
+              placeholder="gsk_... (Groq gratis) o AIza..."
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-200 focus:outline-none focus:border-amber-400"
             />
           </div>

@@ -811,14 +811,126 @@ function hydratePayslipResponse(
   };
 }
 
-/** Runs Gemini multimodal JSON extraction, auto-detecting Vertex AI Express keys (AQ.*) vs AI Studio keys (AIza*) */
-async function runGeminiJSON(
-  rawApiKey: string,
-  parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>
-): Promise<Record<string, unknown>> {
-  const apiKey = rawApiKey.trim();
+/** Calls OpenAI-compatible vision chat completions (Groq gsk_*, OpenRouter sk-or-*, OpenAI sk-*) */
+async function runOpenAICompatibleVisionJSON(params: {
+  endpoint: string;
+  apiKey: string;
+  models: string[];
+  prompt: string;
+  mimeType?: string;
+  base64Data?: string;
+  extractedText?: string;
+}): Promise<Record<string, unknown>> {
+  const userContent: Array<
+    { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }
+  > = [{ type: 'text', text: params.prompt }];
+
+  if (params.base64Data && params.mimeType?.startsWith('image/')) {
+    userContent.push({
+      type: 'image_url',
+      image_url: { url: `data:${params.mimeType};base64,${params.base64Data}` },
+    });
+  }
+  if (params.extractedText) {
+    userContent.push({ type: 'text', text: `\nTexto extraído:\n${params.extractedText}` });
+  }
+
+  let lastErr: unknown = null;
+  for (const model of params.models) {
+    try {
+      const res = await fetch(params.endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.apiKey}`,
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [{ role: 'user', content: userContent }],
+        }),
+      });
+
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        throw new Error(errTxt || `HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const rawText = data.choices?.[0]?.message?.content?.trim() ?? '';
+      const cleaned = rawText.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+      return JSON.parse(cleaned) as Record<string, unknown>;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('No se pudo analizar con la IA configurada.');
+}
+
+/** Auto-detects Groq (gsk_*), OpenRouter (sk-or-*), OpenAI (sk-*), or Google Gemini (AIza* / AQ.*) */
+async function runMultimodalAI(params: {
+  rawApiKey: string;
+  prompt: string;
+  mimeType?: string;
+  base64Data?: string;
+  extractedText?: string;
+}): Promise<Record<string, unknown>> {
+  const apiKey = params.rawApiKey.trim();
+
+  if (apiKey.startsWith('gsk_')) {
+    return runOpenAICompatibleVisionJSON({
+      endpoint: 'https://api.groq.com/openai/v1/chat/completions',
+      apiKey,
+      models: [
+        'meta-llama/llama-4-scout-17b-16e-instruct',
+        'meta-llama/llama-4-maverick-17b-128e-instruct',
+      ],
+      prompt: params.prompt,
+      mimeType: params.mimeType,
+      base64Data: params.base64Data,
+      extractedText: params.extractedText,
+    });
+  }
+
+  if (apiKey.startsWith('sk-or-')) {
+    return runOpenAICompatibleVisionJSON({
+      endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+      apiKey,
+      models: ['google/gemini-2.5-flash', 'meta-llama/llama-4-scout'],
+      prompt: params.prompt,
+      mimeType: params.mimeType,
+      base64Data: params.base64Data,
+      extractedText: params.extractedText,
+    });
+  }
+
+  if (apiKey.startsWith('sk-')) {
+    return runOpenAICompatibleVisionJSON({
+      endpoint: 'https://api.openai.com/v1/chat/completions',
+      apiKey,
+      models: ['gpt-4o-mini', 'gpt-4o'],
+      prompt: params.prompt,
+      mimeType: params.mimeType,
+      base64Data: params.base64Data,
+      extractedText: params.extractedText,
+    });
+  }
+
+  // Google Gemini (AI Studio AIza* or Vertex AI Express AQ.*)
   const isVertexExpress = apiKey.startsWith('AQ.');
   const genAI = new GoogleGenAI(isVertexExpress ? { vertexai: true, apiKey } : { apiKey });
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    { text: params.prompt },
+  ];
+  if (params.base64Data && params.mimeType) {
+    parts.push({ inlineData: { mimeType: params.mimeType, data: params.base64Data } });
+  }
+  if (params.extractedText) {
+    parts.push({ text: `\nTexto extraído:\n${params.extractedText}` });
+  }
 
   const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
   let lastErr: unknown = null;
@@ -840,7 +952,7 @@ async function runGeminiJSON(
     }
   }
 
-  throw lastErr instanceof Error ? lastErr : new Error('No se pudo conectar con Gemini IA.');
+  throw lastErr instanceof Error ? lastErr : new Error('No se pudo conectar con la IA.');
 }
 
 export async function analyzeReceiptInput(params: {
@@ -877,19 +989,16 @@ export async function analyzeReceiptInput(params: {
     }
   }
 
-  // 1. Direct Gemini multimodal AI (AI Studio AIza* or Vertex AI Express AQ.*)
+  // 1. Direct multimodal AI (Groq gsk_*, OpenRouter sk-or-*, OpenAI sk-*, or Gemini AIza*/AQ.*)
   if (params.geminiApiKey?.trim()) {
-    params.onProgress?.('Analizando ticket con Gemini IA multimodal...');
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
-      { text: `${RECEIPT_PROMPT}\nFecha actual: ${todayISO}` },
-    ];
-    if (base64Data && mimeType) {
-      parts.push({ inlineData: { mimeType, data: base64Data } });
-    }
-    if (extractedText) {
-      parts.push({ text: `\nTexto extraído:\n${extractedText}` });
-    }
-    const parsed = await runGeminiJSON(params.geminiApiKey, parts);
+    params.onProgress?.('Analizando ticket con IA de visión...');
+    const parsed = await runMultimodalAI({
+      rawApiKey: params.geminiApiKey,
+      prompt: `${RECEIPT_PROMPT}\nFecha actual: ${todayISO}`,
+      mimeType,
+      base64Data,
+      extractedText: extractedText || undefined,
+    });
     return {
       draft: hydrateReceiptResponse(parsed, todayISO, 'gemini-direct'),
       previewUrl,
@@ -997,19 +1106,16 @@ export async function analyzePayslipInput(params: {
     }
   }
 
-  // 1. Optional client Gemini API key (AI Studio AIza* or Vertex AI Express AQ.*)
+  // 1. Optional client multimodal AI key (Groq gsk_*, OpenRouter, OpenAI, or Gemini)
   if (params.geminiApiKey?.trim()) {
-    params.onProgress?.('Analizando nómina con Gemini IA...');
-    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
-      { text: `${PAYSLIP_PROMPT}\nFecha actual: ${todayISO}` },
-    ];
-    if (base64Data && mimeType) {
-      parts.push({ inlineData: { mimeType, data: base64Data } });
-    }
-    if (extractedText) {
-      parts.push({ text: `\nTexto extraído:\n${extractedText}` });
-    }
-    const parsed = await runGeminiJSON(params.geminiApiKey, parts);
+    params.onProgress?.('Analizando nómina con IA...');
+    const parsed = await runMultimodalAI({
+      rawApiKey: params.geminiApiKey,
+      prompt: `${PAYSLIP_PROMPT}\nFecha actual: ${todayISO}`,
+      mimeType,
+      base64Data,
+      extractedText: extractedText || undefined,
+    });
     return {
       draft: hydratePayslipResponse(parsed, todayISO, 'gemini-direct'),
       previewUrl,

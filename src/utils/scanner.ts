@@ -811,6 +811,38 @@ function hydratePayslipResponse(
   };
 }
 
+/** Runs Gemini multimodal JSON extraction, auto-detecting Vertex AI Express keys (AQ.*) vs AI Studio keys (AIza*) */
+async function runGeminiJSON(
+  rawApiKey: string,
+  parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>
+): Promise<Record<string, unknown>> {
+  const apiKey = rawApiKey.trim();
+  const isVertexExpress = apiKey.startsWith('AQ.');
+  const genAI = new GoogleGenAI(isVertexExpress ? { vertexai: true, apiKey } : { apiKey });
+
+  const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+  let lastErr: unknown = null;
+
+  for (const model of modelsToTry) {
+    try {
+      const result = await genAI.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts }],
+        config: { responseMimeType: 'application/json', temperature: 0.1 },
+      });
+      const cleaned = (result.text ?? '')
+        .replace(/^```json\s*/i, '')
+        .replace(/```\s*$/i, '')
+        .trim();
+      return JSON.parse(cleaned) as Record<string, unknown>;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  throw lastErr instanceof Error ? lastErr : new Error('No se pudo conectar con Gemini IA.');
+}
+
 export async function analyzeReceiptInput(params: {
   file?: File | null;
   rawText?: string;
@@ -845,10 +877,9 @@ export async function analyzeReceiptInput(params: {
     }
   }
 
-  // 1. Direct Gemini multimodal AI (if user configured optional local Gemini API key)
+  // 1. Direct Gemini multimodal AI (AI Studio AIza* or Vertex AI Express AQ.*)
   if (params.geminiApiKey?.trim()) {
-    params.onProgress?.('Analizando con Gemini IA multimodal...');
-    const genAI = new GoogleGenAI({ apiKey: params.geminiApiKey.trim() });
+    params.onProgress?.('Analizando ticket con Gemini IA multimodal...');
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { text: `${RECEIPT_PROMPT}\nFecha actual: ${todayISO}` },
     ];
@@ -858,16 +889,7 @@ export async function analyzeReceiptInput(params: {
     if (extractedText) {
       parts.push({ text: `\nTexto extraído:\n${extractedText}` });
     }
-    const result = await genAI.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [{ role: 'user', parts }],
-      config: { responseMimeType: 'application/json', temperature: 0.1 },
-    });
-    const cleaned = (result.text ?? '')
-      .replace(/^```json\s*/i, '')
-      .replace(/```\s*$/i, '')
-      .trim();
-    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    const parsed = await runGeminiJSON(params.geminiApiKey, parts);
     return {
       draft: hydrateReceiptResponse(parsed, todayISO, 'gemini-direct'),
       previewUrl,
@@ -975,10 +997,9 @@ export async function analyzePayslipInput(params: {
     }
   }
 
-  // 1. Optional client Gemini API key
+  // 1. Optional client Gemini API key (AI Studio AIza* or Vertex AI Express AQ.*)
   if (params.geminiApiKey?.trim()) {
     params.onProgress?.('Analizando nómina con Gemini IA...');
-    const genAI = new GoogleGenAI({ apiKey: params.geminiApiKey.trim() });
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
       { text: `${PAYSLIP_PROMPT}\nFecha actual: ${todayISO}` },
     ];
@@ -988,16 +1009,7 @@ export async function analyzePayslipInput(params: {
     if (extractedText) {
       parts.push({ text: `\nTexto extraído:\n${extractedText}` });
     }
-    const result = await genAI.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: [{ role: 'user', parts }],
-      config: { responseMimeType: 'application/json', temperature: 0.1 },
-    });
-    const cleaned = (result.text ?? '')
-      .replace(/^```json\s*/i, '')
-      .replace(/```\s*$/i, '')
-      .trim();
-    const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+    const parsed = await runGeminiJSON(params.geminiApiKey, parts);
     return {
       draft: hydratePayslipResponse(parsed, todayISO, 'gemini-direct'),
       previewUrl,

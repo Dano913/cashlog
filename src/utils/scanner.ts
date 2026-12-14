@@ -107,7 +107,7 @@ export async function prepareFileForScan(
         });
       };
       img.onload = () => {
-        const maxDim = 1700;
+        const maxDim = 2200;
         let { width, height } = img;
         if (width > maxDim || height > maxDim) {
           const ratio = Math.min(maxDim / width, maxDim / height);
@@ -128,7 +128,7 @@ export async function prepareFileForScan(
           return;
         }
         ctx.drawImage(img, 0, 0, width, height);
-        const compressedUrl = canvas.toDataURL('image/jpeg', 0.85);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.94);
         const comma = compressedUrl.indexOf(',');
         resolve({
           mimeType: 'image/jpeg',
@@ -142,7 +142,93 @@ export async function prepareFileForScan(
   });
 }
 
-/** Creates a high-contrast grayscale copy of a photo to improve paper-receipt OCR accuracy */
+interface FiscalQRInfo {
+  raw: string;
+  merchant?: string;
+  date?: string;
+  total?: number;
+}
+
+const KNOWN_SPANISH_NIFS: Record<string, string> = {
+  A46103834: 'Mercadona',
+  A60195278: 'Lidl',
+  A28425270: 'Carrefour',
+  A28164754: 'Dia',
+  F46078986: 'Consum',
+  A78008645: 'Alcampo',
+  B81906655: 'Aldi',
+  F20033361: 'Eroski',
+  A28763043: 'Ahorramas',
+  A08510034: 'Bonpreu',
+  A28017895: 'El Corte Inglés',
+};
+
+/** Attempts to decode a Veri*Factu / fiscal QR code from the receipt photo (exact total, date & NIF) */
+async function extractFiscalQRFromImage(dataUrl: string): Promise<FiscalQRInfo | null> {
+  try {
+    const jsQRModule = await import('jsqr');
+    const jsQR = jsQRModule.default;
+
+    return await new Promise<FiscalQRInfo | null>((resolve) => {
+      const img = new Image();
+      img.onerror = () => resolve(null);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        // Scan at reasonable resolution for speed & QR clarity
+        const maxSide = 1400;
+        let { width, height } = img;
+        if (width > maxSide || height > maxSide) {
+          const r = Math.min(maxSide / width, maxSide / height);
+          width = Math.round(width * r);
+          height = Math.round(height * r);
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        const imageData = ctx.getImageData(0, 0, width, height);
+        const code = jsQR(imageData.data, width, height, { inversionAttempts: 'dontInvert' });
+        if (!code?.data) {
+          resolve(null);
+          return;
+        }
+
+        const raw = code.data.trim();
+        const info: FiscalQRInfo = { raw };
+        try {
+          const url = new URL(raw);
+          const sp = url.searchParams;
+          const nif = (sp.get('nif') ?? sp.get('NIF') ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+          if (nif && KNOWN_SPANISH_NIFS[nif]) {
+            info.merchant = KNOWN_SPANISH_NIFS[nif];
+          }
+          const fecha = sp.get('fecha') ?? sp.get('FECHA') ?? '';
+          if (fecha) {
+            const m = fecha.match(/^(\d{2})[-/](\d{2})[-/](20\d{2})$/);
+            if (m) info.date = `${m[3]}-${m[2]}-${m[1]}`;
+          }
+          const imp = sp.get('importe') ?? sp.get('IMPORTE') ?? sp.get('total') ?? '';
+          if (imp) {
+            const val = parseSpanishNumber(imp);
+            if (val > 0) info.total = val;
+          }
+        } catch {
+          // Non-URL QR payload
+        }
+        resolve(info);
+      };
+      img.src = dataUrl;
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Illumination-normalized high-contrast grayscale preprocessing for thermal paper receipts */
 async function preprocessImageForOCR(dataUrl: string): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -157,18 +243,65 @@ async function preprocessImageForOCR(dataUrl: string): Promise<string> {
         return;
       }
       ctx.drawImage(img, 0, 0);
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const { width: w, height: h } = canvas;
+      const imgData = ctx.getImageData(0, 0, w, h);
       const d = imgData.data;
-      // Convert to grayscale and boost contrast for thermal receipt ink
-      const contrast = 1.45;
-      const intercept = 128 * (1 - contrast);
-      for (let i = 0; i < d.length; i += 4) {
-        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const v = Math.max(0, Math.min(255, lum * contrast + intercept));
-        d[i] = v;
-        d[i + 1] = v;
-        d[i + 2] = v;
+
+      // 1. Grayscale buffer
+      const gray = new Uint8Array(w * h);
+      for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+        gray[p] = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
       }
+
+      // 2. Coarse local background estimation (24x24 grid) to remove shadows on folded receipts
+      const cols = 24;
+      const rows = 24;
+      const cellW = Math.max(1, Math.ceil(w / cols));
+      const cellH = Math.max(1, Math.ceil(h / rows));
+      const bgGrid = new Float32Array(cols * rows);
+
+      for (let gy = 0; gy < rows; gy++) {
+        const y0 = gy * cellH;
+        const y1 = Math.min(h, y0 + cellH);
+        for (let gx = 0; gx < cols; gx++) {
+          const x0 = gx * cellW;
+          const x1 = Math.min(w, x0 + cellW);
+          // Use ~80th percentile brightness approximation (paper background)
+          let sum = 0;
+          let maxVal = 0;
+          let count = 0;
+          for (let y = y0; y < y1; y += 2) {
+            const rowOff = y * w;
+            for (let x = x0; x < x1; x += 2) {
+              const v = gray[rowOff + x];
+              sum += v;
+              if (v > maxVal) maxVal = v;
+              count++;
+            }
+          }
+          const mean = count > 0 ? sum / count : 200;
+          bgGrid[gy * cols + gx] = Math.max(80, mean * 0.65 + maxVal * 0.35);
+        }
+      }
+
+      // 3. Divide pixel by local paper brightness & boost ink contrast
+      for (let y = 0; y < h; y++) {
+        const gy = Math.min(rows - 1, Math.floor(y / cellH));
+        const rowOff = y * w;
+        for (let x = 0; x < w; x++) {
+          const gx = Math.min(cols - 1, Math.floor(x / cellW));
+          const bg = bgGrid[gy * cols + gx];
+          const norm = (gray[rowOff + x] / bg) * 255;
+          // Stretch ink darks & whiten paper background
+          const boosted = norm < 215 ? Math.max(0, (norm - 135) * 2.4 + 128) : 255;
+          const v = Math.max(0, Math.min(255, Math.round(boosted)));
+          const idx = (rowOff + x) * 4;
+          d[idx] = v;
+          d[idx + 1] = v;
+          d[idx + 2] = v;
+        }
+      }
+
       ctx.putImageData(imgData, 0, 0);
       resolve(canvas.toDataURL('image/png'));
     };
@@ -176,19 +309,19 @@ async function preprocessImageForOCR(dataUrl: string): Promise<string> {
   });
 }
 
-/** Lazy-loads Tesseract.js Spanish OCR for camera photos when no Gemini key is configured */
+/** Lazy-loads Tesseract.js Spanish OCR configured with Single-Block PSM so receipt columns stay aligned */
 export async function extractImageTextOCR(
   imageSource: string | File,
   onProgress?: (msg: string) => void
 ): Promise<string> {
   onProgress?.('Iniciando motor OCR en español...');
-  const { createWorker } = await import('tesseract.js');
+  const tesseract = await import('tesseract.js');
   const source =
     typeof imageSource === 'string' && imageSource.startsWith('data:image/')
       ? await preprocessImageForOCR(imageSource)
       : imageSource;
 
-  const worker = await createWorker('spa', 1, {
+  const worker = await tesseract.createWorker('spa', 1, {
     logger: (m) => {
       if (!onProgress) return;
       const pct = Math.round((m.progress ?? 0) * 100);
@@ -197,12 +330,17 @@ export async function extractImageTextOCR(
       } else if (m.status === 'loading language traineddata') {
         onProgress(`Descargando diccionario español (${pct}%)...`);
       } else if (m.status === 'recognizing text') {
-        onProgress(`Leyendo texto del ticket (${pct}%)...`);
+        onProgress(`Leyendo líneas del ticket (${pct}%)...`);
       }
     },
   });
 
   try {
+    // PSM.SINGLE_BLOCK ('6') keeps product names and right-aligned prices on the SAME line!
+    await worker.setParameters({
+      tessedit_pageseg_mode: tesseract.PSM.SINGLE_BLOCK,
+      preserve_interword_spaces: '1',
+    });
     const ret = await worker.recognize(source);
     return ret.data.text ?? '';
   } finally {
@@ -269,13 +407,55 @@ function detectDateISO(text: string, fallbackISO: string): string {
   return fallbackISO;
 }
 
+function cleanReceiptOCRLine(raw: string): string {
+  return (
+    raw
+      // Normalize OCR glitches inside decimal prices: "4 , 60" -> "4,60", "4,6O" -> "4,60"
+      .replace(/(\d)\s*([.,])\s*(\d[\doO])/g, (_m, a: string, sep: string, b: string) => {
+        return `${a}${sep}${b.replace(/[oO]/g, '0')}`;
+      })
+      .replace(/(\d)[.,]([oO])(\d)/g, '$1,0$3')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
+}
+
+function buildLineItem(
+  name: string,
+  qty: number,
+  unitPrice: number,
+  totalPrice: number,
+  date: string
+): ReceiptLineItem {
+  const cleanName = name
+    .replace(/^[*•\-–—|]+\s*/, '')
+    .replace(/\s+[.*_\-|]+$/, '')
+    .trim();
+  const meta = guessGroceryMetadata(cleanName);
+  return {
+    id: uid('item'),
+    name: cleanName,
+    normalizedName: normalizeProductName(cleanName) || cleanName.toLowerCase(),
+    quantity: qty,
+    unitPrice,
+    totalPrice,
+    group: meta.group,
+    isFresh: meta.isFresh,
+    shelfLifeDays: meta.shelfLifeDays,
+    estimatedExpiryDate:
+      meta.isFresh && meta.shelfLifeDays ? addDaysISO(date, meta.shelfLifeDays) : undefined,
+    pantryStatus: meta.isFresh ? 'fresh' : undefined,
+  };
+}
+
 export function parseReceiptTextOffline(
   rawText: string,
-  todayISO = toISODate()
+  todayISO = toISODate(),
+  qrHint?: FiscalQRInfo | null
 ): ParsedReceiptDraft {
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => l.trim())
+    .map(cleanReceiptOCRLine)
     .filter(Boolean);
 
   const knownMerchants = [
@@ -294,39 +474,113 @@ export function parseReceiptTextOffline(
     'Cepsa',
     'Amazon',
   ];
-  let merchant = 'Supermercado';
-  for (const km of knownMerchants) {
-    if (rawText.toLowerCase().includes(km.toLowerCase())) {
-      merchant = km;
-      break;
+  let merchant = qrHint?.merchant || 'Supermercado';
+  if (merchant === 'Supermercado') {
+    for (const km of knownMerchants) {
+      if (rawText.toLowerCase().includes(km.toLowerCase())) {
+        merchant = km;
+        break;
+      }
     }
   }
   if (merchant === 'Supermercado' && lines[0] && lines[0].length < 36) {
     merchant = lines[0];
   }
 
-  const date = detectDateISO(rawText, todayISO);
+  const date = qrHint?.date || detectDateISO(rawText, todayISO);
   const items: ReceiptLineItem[] = [];
-  let explicitTotal = 0;
+  let explicitTotal = qrHint?.total ?? 0;
+  let reachedFooter = false;
+  let pendingNameLine: { name: string; qty: number } | null = null;
 
-  const ignoreRe =
-    /\b(total|subtotal|iva|base imponible|tarjeta|efectivo|cambio|entregado|iva incluido|factura simplificada|telefono|nif|cif)\b/i;
+  const headerSkipRe =
+    /\b(factura\s+simplificada|tel[eé]fono|tel\.|nif|cif|calle|avda|avenida|c\/|c\.p\.|descripci[oó]n|p\.\s*unit|importe|cant|unidades|cajero|caja|op:|operaci[oó]n|ticket|fecha|hora|mercadona|lidl|carrefour|consum|alcampo|eroski|aldi|ahorramas)\b/i;
+
+  const footerStartRe =
+    /\b(total(?:\s*\(€\)|\s*a\s*pagar|\s*eur|\s*compra)?|subtotal|base\s+imponible|desglose\s+iva|cuota\s+iva|tarjeta|visa|mastercard|efectivo|entregado|cambio|devolucion|iva\s+incluido)\b/i;
+
+  const ignorePriceLineRe =
+    /\b(descuento|dto\.?|ahorro|cupon|cup[oó]n|promoci[oó]n|iva|base|cuota|%\s*\d)\b/i;
 
   for (const line of lines) {
+    // Always check for explicit total even after footer
     const totalMatch = line.match(
-      /\b(?:total|importe|a\s*pagar)(?:\s*\(€\)|\s*eur|\s*a\s*pagar)?\s*[:\s]*(\d{1,4}[.,]\d{2})\b/i
+      /\b(?:total|importe\s+total|a\s*pagar)(?:\s*\(€\)|\s*eur|\s*a\s*pagar)?\s*[:\s]*(\d{1,4}[.,]\d{2})\b/i
     );
     if (totalMatch) {
       const val = parseSpanishNumber(totalMatch[1]);
       if (val > explicitTotal) explicitTotal = val;
+      reachedFooter = true;
+      pendingNameLine = null;
       continue;
     }
-    if (ignoreRe.test(line)) continue;
 
-    // Pattern A (Mercadona / Lidl / Carrefour style, tolerating trailing tax letter A/B or €):
-    // "2 PECHUGA POLLO 4,50 9,00" or "1 LECHE ENTERA 1,15 A"
+    if (footerStartRe.test(line)) {
+      reachedFooter = true;
+      pendingNameLine = null;
+      continue;
+    }
+
+    if (reachedFooter) continue;
+    if (headerSkipRe.test(line) || ignorePriceLineRe.test(line)) {
+      pendingNameLine = null;
+      continue;
+    }
+    if (/^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/.test(line) || /^\d{5}\s+[A-ZÁÉÍÓÚÑ]/i.test(line)) {
+      pendingNameLine = null;
+      continue;
+    }
+
+    // 1. 2nd line of weighted product: "0,785 kg 2,15 €/kg 1,69" or "0,785 kg x 2,15 = 1,69"
+    const weightLineMatch = line.match(
+      /(\d+[.,]\d{2,3})\s*k?g\b.*?(?:(\d+[.,]\d{2})\s*(?:€\/kg|e\/kg|eur\/kg)?\s*)?(\d{1,3}[.,]\d{2})\s*(?:€|E|EUR|[A-Z*])?$/i
+    );
+    if (weightLineMatch && pendingNameLine) {
+      const totalPrice = parseSpanishNumber(weightLineMatch[3]);
+      if (totalPrice > 0 && totalPrice < 400) {
+        const weightLabel = `${pendingNameLine.name} (${weightLineMatch[1]} kg)`;
+        items.push(buildLineItem(weightLabel, 1, totalPrice, totalPrice, date));
+        pendingNameLine = null;
+        continue;
+      }
+    }
+
+    // 2. 2nd line of multipack: "2 x 1,45 2,90" or "2 uds x 1,45 = 2,90"
+    const multiLineMatch = line.match(
+      /^(\d{1,2})\s*(?:ud|uds|u)?\s*[xX*]\s*(\d+[.,]\d{2})(?:\s*=?\s*(\d+[.,]\d{2}))?\s*(?:€|E|EUR|[A-Z*])?$/i
+    );
+    if (multiLineMatch && pendingNameLine) {
+      const qty = Math.max(1, Number(multiLineMatch[1]) || 1);
+      const unitP = parseSpanishNumber(multiLineMatch[2]);
+      const totalP = multiLineMatch[3]
+        ? parseSpanishNumber(multiLineMatch[3])
+        : Number((qty * unitP).toFixed(2));
+      if (totalP > 0 && totalP < 600) {
+        items.push(buildLineItem(pendingNameLine.name, qty, unitP, totalP, date));
+        pendingNameLine = null;
+        continue;
+      }
+    }
+
+    // 3. Orphan price line right below a pending product name: "3,45" or "2,10 4,20"
+    const orphanPriceMatch = line.match(
+      /^(?:(\d{1,3}[.,]\d{2})\s+)?(\d{1,3}[.,]\d{2})\s*(?:€|E|EUR|[A-Z*])?$/
+    );
+    if (orphanPriceMatch && pendingNameLine) {
+      const totalP = parseSpanishNumber(orphanPriceMatch[2]);
+      const unitP = orphanPriceMatch[1]
+        ? parseSpanishNumber(orphanPriceMatch[1])
+        : Number((totalP / pendingNameLine.qty).toFixed(2));
+      if (totalP > 0 && totalP < 400) {
+        items.push(buildLineItem(pendingNameLine.name, pendingNameLine.qty, unitP, totalP, date));
+        pendingNameLine = null;
+        continue;
+      }
+    }
+
+    // 4. Single-line with leading quantity: "2 PECHUGA POLLO 4,50 9,00" or "1 LECHE ENTERA 1,15 A"
     const mMercadona = line.match(
-      /^(\d+)\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-\s]{3,48}?)\s+(?:(\d+[.,]\d{2})\s+)?(\d+[.,]\d{2})\s*(?:€|EUR|[A-Z])?$/
+      /^(\d{1,2})\s+([A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-'\s]{2,52}?)\s+(?:(\d{1,3}[.,]\d{2})\s+)?(\d{1,3}[.,]\d{2})\s*(?:€|E|EUR|[A-Z*])?$/
     );
     if (mMercadona) {
       const qty = Math.max(1, Number(mMercadona[1]) || 1);
@@ -335,51 +589,42 @@ export function parseReceiptTextOffline(
       const unitPrice = mMercadona[3]
         ? parseSpanishNumber(mMercadona[3])
         : Number((totalPrice / qty).toFixed(2));
-      if (totalPrice > 0 && totalPrice < 600) {
-        const meta = guessGroceryMetadata(name);
-        items.push({
-          id: uid('item'),
-          name,
-          normalizedName: normalizeProductName(name) || name.toLowerCase(),
-          quantity: qty,
-          unitPrice,
-          totalPrice,
-          group: meta.group,
-          isFresh: meta.isFresh,
-          shelfLifeDays: meta.shelfLifeDays,
-          estimatedExpiryDate:
-            meta.isFresh && meta.shelfLifeDays ? addDaysISO(date, meta.shelfLifeDays) : undefined,
-          pantryStatus: meta.isFresh ? 'fresh' : undefined,
-        });
+      if (totalPrice > 0 && totalPrice < 600 && /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{2,}/.test(name)) {
+        items.push(buildLineItem(name, qty, unitPrice, totalPrice, date));
+        pendingNameLine = null;
         continue;
       }
     }
 
-    // Pattern B: "PRODUCTO .... 3,45" (with optional trailing tax code A/B or €)
+    // 5. Generic single line without leading quantity: "PLATANO CANARIAS 2,15 A"
     const mGeneric = line.match(
-      /^([A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-\s]{2,48}?)\s+(?:[xX](\d+)\s+)?(\d+[.,]\d{2})\s*(?:€|EUR|[A-Z])?$/
+      /^([A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-'\s]{2,52}?)\s+(?:[xX](\d{1,2})\s+)?(?:(\d{1,3}[.,]\d{2})\s+)?(\d{1,3}[.,]\d{2})\s*(?:€|E|EUR|[A-Z*])?$/
     );
     if (mGeneric) {
       const name = mGeneric[1].trim();
       const qty = Math.max(1, Number(mGeneric[2]) || 1);
-      const totalPrice = parseSpanishNumber(mGeneric[3]);
-      if (totalPrice > 0 && totalPrice < 600) {
-        const meta = guessGroceryMetadata(name);
-        items.push({
-          id: uid('item'),
-          name,
-          normalizedName: normalizeProductName(name) || name.toLowerCase(),
-          quantity: qty,
-          unitPrice: Number((totalPrice / qty).toFixed(2)),
-          totalPrice,
-          group: meta.group,
-          isFresh: meta.isFresh,
-          shelfLifeDays: meta.shelfLifeDays,
-          estimatedExpiryDate:
-            meta.isFresh && meta.shelfLifeDays ? addDaysISO(date, meta.shelfLifeDays) : undefined,
-          pantryStatus: meta.isFresh ? 'fresh' : undefined,
-        });
+      const totalPrice = parseSpanishNumber(mGeneric[4]);
+      const unitPrice = mGeneric[3]
+        ? parseSpanishNumber(mGeneric[3])
+        : Number((totalPrice / qty).toFixed(2));
+      if (totalPrice > 0 && totalPrice < 600 && /[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]{2,}/.test(name)) {
+        items.push(buildLineItem(name, qty, unitPrice, totalPrice, date));
+        pendingNameLine = null;
+        continue;
       }
+    }
+
+    // 6. Product-name-only line (waiting for next line with weight/qty/price)
+    const nameOnlyMatch = line.match(
+      /^(?:(\d{1,2})\s+)?([A-Za-zÁÉÍÓÚÜÑáéíóúüñ][A-Za-zÁÉÍÓÚÜÑáéíóúüñ0-9.,/%+\-'\s]{2,46})$/
+    );
+    if (nameOnlyMatch && !/\d+[.,]\d{2}/.test(line)) {
+      pendingNameLine = {
+        qty: Math.max(1, Number(nameOnlyMatch[1]) || 1),
+        name: nameOnlyMatch[2].trim(),
+      };
+    } else {
+      pendingNameLine = null;
     }
   }
 
@@ -630,28 +875,40 @@ export async function analyzeReceiptInput(params: {
     };
   }
 
-  // 2. Local Spanish OCR for camera photos / images
+  // 2. Local Spanish OCR + Veri*Factu QR reader for camera photos / images
   if (!extractedText && (previewUrl || params.file) && mimeType?.startsWith('image/')) {
+    let qrInfo: FiscalQRInfo | null = null;
+    if (previewUrl) {
+      params.onProgress?.('Buscando QR fiscal (Veri*Factu) en el ticket...');
+      qrInfo = await extractFiscalQRFromImage(previewUrl);
+    }
+
     try {
       const ocrText = await extractImageTextOCR(previewUrl ?? params.file!, params.onProgress);
-      if (ocrText.trim()) {
-        const parsed = parseReceiptTextOffline(ocrText, todayISO);
+      if (ocrText.trim() || qrInfo) {
+        const parsed = parseReceiptTextOffline(ocrText, todayISO, qrInfo);
+        const qrNote =
+          qrInfo?.total || qrInfo?.date
+            ? ` (QR fiscal detectado: ${qrInfo.merchant ?? parsed.merchant}${
+                qrInfo.total ? ` · ${qrInfo.total.toFixed(2)} €` : ''
+              })`
+            : '';
         return {
           draft: { ...parsed, sourceEngine: 'local-ocr' },
           previewUrl,
-          rawExtractedText: ocrText,
+          rawExtractedText: ocrText || qrInfo?.raw,
           warning:
             parsed.items.length === 0
-              ? 'OCR completado, pero el ticket tenía poco contraste para detectar líneas automáticas. Puedes revisar el texto leído, editar las líneas o añadir tu clave Gemini gratuita en Ajustes.'
+              ? `Lectura completada${qrNote}, pero la foto tenía poco contraste para separar líneas. Puedes revisar el texto OCR o añadir una clave gratuita de Gemini en Ajustes para 100 % precisión.`
               : undefined,
         };
       }
     } catch (err) {
       return {
         draft: {
-          merchant: '',
-          date: todayISO,
-          total: 0,
+          merchant: qrInfo?.merchant || '',
+          date: qrInfo?.date || todayISO,
+          total: qrInfo?.total || 0,
           defaultCategory: 'supermercado',
           items: [],
           sourceEngine: 'local-ocr',

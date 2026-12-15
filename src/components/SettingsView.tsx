@@ -215,7 +215,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
 
           <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-sm text-white">🗓️ Kairo (Turnos y Nóminas)</span>
+              <span className="font-bold text-sm text-white">🗓️ Leson (Turnos y Nóminas)</span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   hasShifts ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-800 text-zinc-400'
@@ -233,7 +233,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-sky-400 hover:text-sky-300 font-bold"
             >
-              Abrir Kairo <ExternalLink className="w-3 h-3" />
+              Abrir Leson <ExternalLink className="w-3 h-3" />
             </a>
           </div>
         </div>

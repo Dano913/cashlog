@@ -158,7 +158,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         const res = await pushGistSync(token, gistId, current);
         if (res.ok) {
           setCloudSyncStatus('synced');
-          const msg = 'Datos de CashLog guardados en GitHub Gist.';
+          const msg = 'Datos de Velt guardados en GitHub Gist.';
           setCloudSyncMessage(msg);
           return { ok: true, msg };
         }
@@ -198,7 +198,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           if (initPush.ok) {
             setCloudSyncStatus('synced');
             const tkCount = res.connectedModules?.tickets?.receipts.length ?? 0;
-            const msg = `CashLog conectado al Gist compartido${tkCount > 0 ? ` · ${tkCount} tickets de TicketLog importados` : ''}.`;
+            const msg = `Velt conectado al Gist compartido${tkCount > 0 ? ` · ${tkCount} tickets de TicketLog importados` : ''}.`;
             setCloudSyncMessage(msg);
             return { ok: true, msg };
           }

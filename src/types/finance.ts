@@ -1,10 +1,4 @@
-export type ActiveTab =
-  | 'dashboard'
-  | 'scanner'
-  | 'ledger'
-  | 'groceries'
-  | 'recurring'
-  | 'settings';
+export type ActiveTab = 'dashboard' | 'add' | 'ledger' | 'recurring' | 'settings';
 
 export type TransactionType = 'expense' | 'income' | 'investment';
 
@@ -34,31 +28,42 @@ export type GroceryItemGroup =
   | 'higiene'
   | 'otros';
 
-export type PantryStatus = 'fresh' | 'opened' | 'frozen' | 'consumed';
-
-export interface ReceiptLineItem {
+export interface ExternalReceiptItem {
   id: string;
   name: string;
-  normalizedName: string;
   quantity: number;
   unitPrice: number;
   totalPrice: number;
   group: GroceryItemGroup;
-  isFresh: boolean;
-  shelfLifeDays?: number | null;
-  estimatedExpiryDate?: string; // YYYY-MM-DD
-  pantryStatus?: PantryStatus;
 }
 
-export interface ReceiptRecord {
+export interface ExternalReceiptRecord {
   id: string;
   merchant: string;
   date: string; // YYYY-MM-DD
   total: number;
-  items: ReceiptLineItem[];
-  splitHouseholdFromFood?: boolean;
-  notes?: string;
+  items: ExternalReceiptItem[];
   isDemo?: boolean;
+}
+
+export interface ExternalTicketsData {
+  updatedAt: number;
+  receipts: ExternalReceiptRecord[];
+}
+
+export interface ExternalShiftMonthSummary {
+  month: string; // YYYY-MM
+  estimatedNet?: number;
+  estimatedGross?: number;
+  totalHours?: number;
+  nightHours?: number;
+  holidayHours?: number;
+  extraHours?: number;
+}
+
+export interface ExternalShiftsData {
+  updatedAt: number;
+  summaryByMonth?: Record<string, ExternalShiftMonthSummary>;
 }
 
 export interface PayslipRecord {
@@ -85,11 +90,13 @@ export interface Transaction {
   concept: string;
   merchant?: string;
   category: TransactionCategory;
-  receiptId?: string;
   payslipId?: string;
   recurringId?: string;
   notes?: string;
   isDemo?: boolean;
+  /** Read-only virtual transactions projected from connected Gist modules (e.g. TicketLog) */
+  externalSource?: 'ticketlog' | 'turnos';
+  externalReceipt?: ExternalReceiptRecord;
 }
 
 export interface RecurringTemplate {
@@ -100,7 +107,7 @@ export interface RecurringTemplate {
   category: TransactionCategory;
   frequency: 'monthly' | 'yearly';
   dayOfMonth: number;
-  billingMonth?: number; // 1-12 when yearly
+  billingMonth?: number;
   active: boolean;
   isDemo?: boolean;
 }
@@ -109,11 +116,10 @@ export type CategoryBudgets = Record<ExpenseCategory, number>;
 
 export interface UserSettings {
   monthlyInvestmentTarget: number;
-  autoSplitReceipts: boolean;
+  splitTicketLogHousehold: boolean;
   autoCloudSync: boolean;
-  githubToken?: string; // Stored locally only (stripped before Gist sync)
-  gistId?: string;
-  geminiApiKey?: string; // Stored locally only (stripped before Gist sync)
+  githubToken?: string; // Local only
+  gistId?: string; // Shared Gist ID across CashLog + TicketLog + Turnos Prosegur
 }
 
 export interface FinanceAppState {
@@ -122,12 +128,18 @@ export interface FinanceAppState {
   hasDemoData?: boolean;
   deletedIds?: string[];
   transactions: Transaction[];
-  receipts: ReceiptRecord[];
   payslips: PayslipRecord[];
   recurring: RecurringTemplate[];
   budgets: CategoryBudgets;
   settings: UserSettings;
+  /** Cached snapshots read automatically from sibling module files in the same GitHub Gist */
+  connectedModules?: {
+    tickets?: ExternalTicketsData | null;
+    shifts?: ExternalShiftsData | null;
+  };
 }
+
+export const TICKETLOG_URL = 'https://dano913.github.io/ticketlog/';
 
 export const EXPENSE_CATEGORIES: {
   id: ExpenseCategory;

@@ -9,14 +9,10 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@google/genai": "^1.40.0",
-    "jsqr": "^1.4.0",
     "lucide-react": "^1.81.0",
-    "pdfjs-dist": "^5.4.624",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "recharts": "^3.11.1",
-    "tesseract.js": "^7.0.0"
+    "recharts": "^3.11.1"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",

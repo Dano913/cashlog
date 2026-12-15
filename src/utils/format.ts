@@ -2,7 +2,8 @@ import {
   EXPENSE_CATEGORIES,
   INCOME_CATEGORIES,
   type ExpenseCategory,
-  type GroceryItemGroup,
+  type ExternalReceiptRecord,
+  type Transaction,
   type TransactionCategory,
 } from '../types/finance';
 
@@ -19,21 +20,6 @@ export function toISODate(d: Date = new Date()): string {
 
 export function toYearMonth(d: Date = new Date()): string {
   return toISODate(d).slice(0, 7);
-}
-
-export function addDaysISO(isoDate: string, days: number): string {
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const dt = new Date(y, (m || 1) - 1, d || 1);
-  dt.setDate(dt.getDate() + days);
-  return toISODate(dt);
-}
-
-export function daysBetweenISO(fromISO: string, toISO: string): number {
-  const [y1, m1, d1] = fromISO.split('-').map(Number);
-  const [y2, m2, d2] = toISO.split('-').map(Number);
-  const t1 = new Date(y1, (m1 || 1) - 1, d1 || 1).getTime();
-  const t2 = new Date(y2, (m2 || 1) - 1, d2 || 1).getTime();
-  return Math.round((t2 - t1) / (1000 * 60 * 60 * 24));
 }
 
 const eurFormatter = new Intl.NumberFormat('es-ES', {
@@ -128,89 +114,100 @@ export function isExpenseCategory(cat: string): cat is ExpenseCategory {
   return EXPENSE_CATEGORIES.some((c) => c.id === cat);
 }
 
-export function normalizeProductName(raw: string): string {
-  return raw
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/\b(hacendado|bosque verde|deliplus|carrefour|milbona|cien)\b/g, '')
-    .replace(/\b\d+\s*(g|gr|kg|ml|cl|l|ud|uds)\b/g, '')
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+/**
+ * Projects receipts synced from TicketLog (tickets_compra.json) into virtual CashLog
+ * expense transactions, optionally splitting Hogar/Limpieza & Higiene out of Supermercado.
+ */
+export function projectTicketLogTransactions(
+  receipts: ExternalReceiptRecord[] | undefined,
+  splitHousehold: boolean
+): Transaction[] {
+  if (!receipts || receipts.length === 0) return [];
+  const out: Transaction[] = [];
 
-export function guessGroceryMetadata(name: string): {
-  group: GroceryItemGroup;
-  isFresh: boolean;
-  shelfLifeDays: number | null;
-} {
-  const n = name
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+  for (const rec of receipts) {
+    if (splitHousehold && rec.items && rec.items.length > 0) {
+      const householdSum = Number(
+        rec.items
+          .filter((i) => i.group === 'hogar_limpieza')
+          .reduce((a, i) => a + i.totalPrice, 0)
+          .toFixed(2)
+      );
+      const hygieneSum = Number(
+        rec.items
+          .filter((i) => i.group === 'higiene')
+          .reduce((a, i) => a + i.totalPrice, 0)
+          .toFixed(2)
+      );
+      const nonFood = Number((householdSum + hygieneSum).toFixed(2));
+      const foodAmount = Number(Math.max(0, rec.total - nonFood).toFixed(2));
 
-  // Limpieza / Hogar
-  if (
-    /\b(detergente|suavizante|lejia|lavavajillas|estropajo|bayeta|papel higienico|servilleta|rollo cocina|bolsa basura|friegasuelos|ambientador|pilas|papel aluminio|film)\b/.test(
-      n
-    )
-  ) {
-    return { group: 'hogar_limpieza', isFresh: false, shelfLifeDays: null };
+      if (foodAmount > 0) {
+        out.push({
+          id: `ext_tk_${rec.id}_food`,
+          date: rec.date,
+          type: 'expense',
+          amount: foodAmount,
+          concept: `${rec.merchant} · Alimentación`,
+          merchant: rec.merchant,
+          category: 'supermercado',
+          externalSource: 'ticketlog',
+          externalReceipt: rec,
+        });
+      }
+      if (householdSum > 0) {
+        out.push({
+          id: `ext_tk_${rec.id}_home`,
+          date: rec.date,
+          type: 'expense',
+          amount: householdSum,
+          concept: `${rec.merchant} · Hogar y Limpieza`,
+          merchant: rec.merchant,
+          category: 'hogar',
+          externalSource: 'ticketlog',
+          externalReceipt: rec,
+        });
+      }
+      if (hygieneSum > 0) {
+        out.push({
+          id: `ext_tk_${rec.id}_hyg`,
+          date: rec.date,
+          type: 'expense',
+          amount: hygieneSum,
+          concept: `${rec.merchant} · Higiene y Salud`,
+          merchant: rec.merchant,
+          category: 'salud',
+          externalSource: 'ticketlog',
+          externalReceipt: rec,
+        });
+      }
+      if (foodAmount === 0 && householdSum === 0 && hygieneSum === 0 && rec.total > 0) {
+        out.push({
+          id: `ext_tk_${rec.id}`,
+          date: rec.date,
+          type: 'expense',
+          amount: rec.total,
+          concept: `Ticket ${rec.merchant}`,
+          merchant: rec.merchant,
+          category: 'supermercado',
+          externalSource: 'ticketlog',
+          externalReceipt: rec,
+        });
+      }
+    } else {
+      out.push({
+        id: `ext_tk_${rec.id}`,
+        date: rec.date,
+        type: 'expense',
+        amount: rec.total,
+        concept: `Ticket ${rec.merchant} (${rec.items?.length ?? 0} prod.)`,
+        merchant: rec.merchant,
+        category: 'supermercado',
+        externalSource: 'ticketlog',
+        externalReceipt: rec,
+      });
+    }
   }
 
-  // Higiene / Farmacia
-  if (
-    /\b(champu|gel|desodorante|dentifrico|pasta dientes|cepillo|crema|jabon manos|maquinilla|compresa|paracetamol|ibuprofeno|colonia)\b/.test(
-      n
-    )
-  ) {
-    return { group: 'higiene', isFresh: false, shelfLifeDays: null };
-  }
-
-  // Caprichos / Bebidas / Snacks
-  if (
-    /\b(patatas fritas|chips|chocolate|galletas|helado|refresco|cola|fanta|cerveza|vino|bolleria|croissant|pizza|golosinas|snack|nachos|energetic)\b/.test(
-      n
-    )
-  ) {
-    return { group: 'caprichos_bebidas', isFresh: false, shelfLifeDays: null };
-  }
-
-  // Frescos críticos (carne picada, pescado fresco)
-  if (/\b(carne picada|merluza|salmon fresco|boqueron|bacalao fresco|gamba|pescado)\b/.test(n) && !/congelad/.test(n)) {
-    return { group: 'comida_base', isFresh: true, shelfLifeDays: 3 };
-  }
-
-  // Pollo / Pavo / Carne fresca / Ensalada bolsa
-  if (
-    /\b(pollo|pechuga|pavo|ternera|lomo|solomillo|hamburguesa|ensalada|espinaca|canonigos|rucula|champinon|seta)\b/.test(
-      n
-    ) &&
-    !/congelad|lata/.test(n)
-  ) {
-    return { group: 'comida_base', isFresh: true, shelfLifeDays: 5 };
-  }
-
-  // Fruta y verdura fresca
-  if (
-    /\b(platano|banana|manzana|pera|naranja|mandarina|fresa|arandano|aguacate|tomate|pepino|calabacin|pimiento|brocoli|zanahoria|cebolla|patata|limon|kiwi)\b/.test(
-      n
-    )
-  ) {
-    return { group: 'comida_base', isFresh: true, shelfLifeDays: 7 };
-  }
-
-  // Embutido / Queso / Pan molde
-  if (/\b(jamon|queso|mozzarella|fuet|pavo lonchas|pan molde|tortillas trigo|tofu|hummus)\b/.test(n)) {
-    return { group: 'comida_base', isFresh: true, shelfLifeDays: 11 };
-  }
-
-  // Huevos y Yogures
-  if (/\b(huevos|yogur|kefir|queso batido|mantequilla|nata)\b/.test(n)) {
-    return { group: 'comida_base', isFresh: true, shelfLifeDays: 21 };
-  }
-
-  // Despensa seca / Congelados / Leche UHT
-  return { group: 'comida_base', isFresh: false, shelfLifeDays: null };
+  return out;
 }

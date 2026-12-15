@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowUpRight,
   Briefcase,
   CalendarClock,
@@ -8,8 +7,10 @@ import {
   ChevronRight,
   Check,
   Edit3,
+  ExternalLink,
+  Link2,
   PiggyBank,
-  ScanLine,
+  Plus,
   Sparkles,
   TrendingDown,
   TrendingUp,
@@ -30,11 +31,11 @@ import {
 import { useFinance } from '../context/FinanceContext';
 import {
   EXPENSE_CATEGORIES,
+  TICKETLOG_URL,
   type ActiveTab,
   type ExpenseCategory,
 } from '../types/finance';
 import {
-  daysBetweenISO,
   formatEUR,
   formatMonthLabel,
   formatShortDate,
@@ -42,7 +43,6 @@ import {
   getCategoryMeta,
   isExpenseCategory,
   shiftMonth,
-  toISODate,
   toYearMonth,
 } from '../utils/format';
 
@@ -53,6 +53,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const {
     state,
+    allTransactions,
     selectedMonth,
     setSelectedMonth,
     applyPendingRecurringForMonth,
@@ -64,16 +65,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const [editingCat, setEditingCat] = useState<ExpenseCategory | null>(null);
   const [editBudgetVal, setEditBudgetVal] = useState<string>('');
 
-  const todayISO = toISODate();
   const currentYM = toYearMonth();
 
-  // Monthly transactions
+  const connectedTicketCount = state.connectedModules?.tickets?.receipts.length ?? 0;
+  const shiftEstimate = state.connectedModules?.shifts?.summaryByMonth?.[selectedMonth];
+
+  // Monthly transactions (CashLog core + live TicketLog module)
   const monthTxs = useMemo(
     () =>
-      state.transactions
+      allTransactions
         .filter((t) => t.date.startsWith(selectedMonth))
         .sort((a, b) => b.date.localeCompare(a.date)),
-    [state.transactions, selectedMonth]
+    [allTransactions, selectedMonth]
   );
 
   const metrics = useMemo(() => {
@@ -136,31 +139,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     }).length;
   }, [state.recurring, monthTxs, selectedMonth]);
 
-  // Expiring soon fresh items (<= 5 days)
-  const urgentFreshItems = useMemo(() => {
-    const list: {
-      id: string;
-      name: string;
-      merchant: string;
-      daysLeft: number;
-    }[] = [];
-    for (const rec of state.receipts) {
-      for (const it of rec.items) {
-        if (!it.isFresh || it.pantryStatus === 'consumed' || !it.estimatedExpiryDate) continue;
-        const daysLeft = daysBetweenISO(todayISO, it.estimatedExpiryDate);
-        if (daysLeft <= 5 && daysLeft >= -2) {
-          list.push({
-            id: it.id,
-            name: it.name,
-            merchant: rec.merchant,
-            daysLeft,
-          });
-        }
-      }
-    }
-    return list.sort((a, b) => a.daysLeft - b.daysLeft);
-  }, [state.receipts, todayISO]);
-
   // Pie chart data
   const pieData = useMemo(
     () =>
@@ -182,7 +160,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       let ingresos = 0;
       let gastos = 0;
       let invertido = 0;
-      for (const tx of state.transactions) {
+      for (const tx of allTransactions) {
         if (!tx.date.startsWith(ym)) continue;
         if (tx.type === 'income') ingresos += tx.amount;
         else if (tx.type === 'expense') gastos += tx.amount;
@@ -198,7 +176,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         Invertido: Number(invertido.toFixed(2)),
       };
     });
-  }, [state.transactions, selectedMonth]);
+  }, [allTransactions, selectedMonth]);
 
   // Salary summary across recorded payslips
   const salaryStats = useMemo(() => {
@@ -300,11 +278,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </div>
 
           <button
-            onClick={() => onNavigate('scanner')}
+            onClick={() => onNavigate('add')}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs sm:text-sm shadow-lg shadow-emerald-500/15 transition cursor-pointer"
           >
-            <ScanLine className="w-4 h-4 stroke-[2.3]" />
-            <span>Escanear</span>
+            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <span>Añadir</span>
           </button>
         </div>
       </div>
@@ -378,53 +356,49 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
             </div>
           </div>
 
-          {/* Contextual Alerts: Pending Recurring + Expiring Fridge Items */}
-          {(pendingRecurringCount > 0 || urgentFreshItems.length > 0) && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {pendingRecurringCount > 0 && (
-                <div className="rounded-2xl bg-zinc-900 border border-indigo-500/30 px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-xs sm:text-sm text-zinc-200">
-                    <CalendarClock className="w-4 h-4 text-indigo-400 shrink-0" />
-                    <span>
-                      Tienes <strong>{pendingRecurringCount} fijo(s)/suscripciones</strong> sin aplicar en{' '}
-                      {formatMonthLabel(selectedMonth)}.
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => applyPendingRecurringForMonth(selectedMonth)}
-                    className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold shrink-0 transition cursor-pointer"
-                  >
-                    Aplicar ahora
-                  </button>
-                </div>
-              )}
-
-              {urgentFreshItems.length > 0 && (
-                <div className="rounded-2xl bg-zinc-900 border border-amber-500/30 px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 text-xs sm:text-sm text-zinc-200 min-w-0">
-                    <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-                    <span className="truncate">
-                      Nevera: <strong>{urgentFreshItems[0].name}</strong>
-                      {urgentFreshItems.length > 1
-                        ? ` y ${urgentFreshItems.length - 1} más`
-                        : ''}{' '}
-                      caducan pronto (
-                      {urgentFreshItems[0].daysLeft <= 0
-                        ? 'hoy'
-                        : `~${urgentFreshItems[0].daysLeft}d`}
-                      ).
-                    </span>
-                  </div>
-                  <button
-                    onClick={() => onNavigate('groceries')}
-                    className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-amber-300 text-xs font-bold shrink-0 transition cursor-pointer"
-                  >
-                    Ver nevera
-                  </button>
-                </div>
-              )}
+          {/* Connected Modules Bar + Pending Recurring */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-zinc-300">
+                <Link2 className="w-4 h-4 text-amber-400 shrink-0" />
+                <span>
+                  <strong className="text-white">TicketLog:</strong>{' '}
+                  {connectedTicketCount > 0
+                    ? `${connectedTicketCount} ticket(s) sincronizados`
+                    : 'Sin tickets en Gist aún'}
+                  {shiftEstimate?.estimatedNet
+                    ? ` · Turnos est.: ${formatEUR(shiftEstimate.estimatedNet)}`
+                    : ''}
+                </span>
+              </div>
+              <a
+                href={TICKETLOG_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-bold text-amber-400 hover:text-amber-300 shrink-0"
+              >
+                Abrir TicketLog <ExternalLink className="w-3.5 h-3.5" />
+              </a>
             </div>
-          )}
+
+            {pendingRecurringCount > 0 && (
+              <div className="rounded-2xl bg-zinc-900 border border-indigo-500/30 px-4 py-3 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 text-xs sm:text-sm text-zinc-200">
+                  <CalendarClock className="w-4 h-4 text-indigo-400 shrink-0" />
+                  <span>
+                    Tienes <strong>{pendingRecurringCount} fijo(s)</strong> sin aplicar en{' '}
+                    {formatMonthLabel(selectedMonth)}.
+                  </span>
+                </div>
+                <button
+                  onClick={() => applyPendingRecurringForMonth(selectedMonth)}
+                  className="px-3 py-1.5 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-bold shrink-0 transition cursor-pointer"
+                >
+                  Aplicar ahora
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Main 2-Column Desktop Grid: Budgets + Breakdown & Recent */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -604,7 +578,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                             </p>
                             <p className="text-[11px] text-zinc-500">
                               {formatShortDate(tx.date)} · {meta.shortLabel}
-                              {tx.receiptId ? ' · 🧾 Ticket' : ''}
+                              {tx.externalSource === 'ticketlog' ? ' · 🔗 TicketLog' : ''}
                             </p>
                           </div>
                           <span
@@ -692,10 +666,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 </p>
               </div>
               <button
-                onClick={() => onNavigate('scanner')}
+                onClick={() => onNavigate('add')}
                 className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-emerald-300 transition cursor-pointer"
               >
-                + Subir Nómina
+                + Añadir Nómina
               </button>
             </div>
 

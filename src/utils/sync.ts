@@ -1,22 +1,35 @@
-import type { FinanceAppState } from '../types/finance';
+import type {
+  ExternalShiftsData,
+  ExternalTicketsData,
+  FinanceAppState,
+} from '../types/finance';
 
 const SYNC_PREFIX = 'CASHLOG1:';
 const PAIR_PREFIX = 'CASHLOGPAIR:';
-const GIST_FILENAME = 'cashlog_finance_sync.json';
+export const FINANCE_GIST_FILENAME = 'cashlog_finance_sync.json';
+export const TICKETS_GIST_FILENAME = 'tickets_compra.json';
+export const SHIFTS_GIST_FILENAME = 'turnos_prosegur.json';
 
 function sanitizeStateForRemote(state: FinanceAppState): FinanceAppState {
   return {
-    ...state,
+    version: 2,
     updatedAt: state.updatedAt ?? Date.now(),
+    hasDemoData: state.hasDemoData,
+    deletedIds: state.deletedIds,
+    transactions: state.transactions,
+    payslips: state.payslips,
+    recurring: state.recurring,
+    budgets: state.budgets,
     settings: {
       ...state.settings,
       githubToken: undefined,
-      geminiApiKey: undefined,
     },
+    // connectedModules are read from their own Gist files, never duplicated inside cashlog_finance_sync.json
+    connectedModules: undefined,
   };
 }
 
-/** Encodes { token, gistId } into a 1-paste pairing code (like DAW2SYNC: in dawFP-tracker) */
+/** Encodes { token, gistId } into a 1-paste pairing code compatible with CashLog & TicketLog */
 export function encodeGistPairingCode(token: string, gistId: string): string {
   const payload = JSON.stringify({ t: token.trim(), g: gistId.trim() });
   return `${PAIR_PREFIX}${btoa(payload)}`;
@@ -24,29 +37,28 @@ export function encodeGistPairingCode(token: string, gistId: string): string {
 
 export function decodeGistPairingCode(raw: string): { token: string; gistId: string } {
   const trimmed = raw.trim();
-  if (!trimmed.startsWith(PAIR_PREFIX)) {
-    throw new Error('El código de vinculación debe empezar por CASHLOGPAIR:');
+  const b64 = trimmed.startsWith(PAIR_PREFIX)
+    ? trimmed.slice(PAIR_PREFIX.length)
+    : trimmed.startsWith('TICKETLOGPAIR:')
+    ? trimmed.slice('TICKETLOGPAIR:'.length)
+    : '';
+  if (!b64) {
+    throw new Error('Pega un código CASHLOGPAIR:... o TICKETLOGPAIR:...');
   }
-  const decoded = JSON.parse(atob(trimmed.slice(PAIR_PREFIX.length))) as {
-    t?: string;
-    g?: string;
-  };
+  const decoded = JSON.parse(atob(b64)) as { t?: string; g?: string };
   if (!decoded.t || !decoded.g) {
     throw new Error('Código de vinculación incompleto.');
   }
   return { token: decoded.t, gistId: decoded.g };
 }
 
-/** Smart 2-way merge between PC and Mobile states without losing transactions from either device */
 export function mergeFinanceStates(
   local: FinanceAppState,
-  remote: FinanceAppState
+  remote: FinanceAppState,
+  connectedModules?: { tickets?: ExternalTicketsData | null; shifts?: ExternalShiftsData | null }
 ): FinanceAppState {
   const preferLocal = (local.updatedAt ?? 0) >= (remote.updatedAt ?? 0);
-  const deletedSet = new Set([
-    ...(remote.deletedIds ?? []),
-    ...(local.deletedIds ?? []),
-  ]);
+  const deletedSet = new Set([...(remote.deletedIds ?? []), ...(local.deletedIds ?? [])]);
 
   function mergeById<T extends { id: string; isDemo?: boolean }>(
     lArr: T[],
@@ -74,12 +86,11 @@ export function mergeFinanceStates(
   const older = preferLocal ? remote : local;
 
   return {
-    version: 1,
+    version: 2,
     updatedAt: Math.max(local.updatedAt ?? 0, remote.updatedAt ?? 0, Date.now()),
     hasDemoData: !demoCleared,
     deletedIds: Array.from(deletedSet).slice(-500),
     transactions: mergeById(local.transactions, remote.transactions, demoCleared),
-    receipts: mergeById(local.receipts, remote.receipts, demoCleared),
     payslips: mergeById(local.payslips, remote.payslips, demoCleared),
     recurring: mergeById(local.recurring, remote.recurring, demoCleared),
     budgets: { ...older.budgets, ...newer.budgets },
@@ -88,8 +99,8 @@ export function mergeFinanceStates(
       ...newer.settings,
       githubToken: local.settings.githubToken,
       gistId: local.settings.gistId || remote.settings.gistId,
-      geminiApiKey: local.settings.geminiApiKey,
     },
+    connectedModules: connectedModules ?? local.connectedModules,
   };
 }
 
@@ -138,9 +149,6 @@ export async function decodeSyncCode(raw: string): Promise<FinanceAppState> {
 
   let jsonText: string;
   if (isGz) {
-    if (typeof DecompressionStream === 'undefined') {
-      throw new Error('Tu navegador no soporta descompresión gzip.');
-    }
     const ds = new DecompressionStream('gzip');
     const writer = ds.writable.getWriter();
     writer.write(bytes);
@@ -151,7 +159,7 @@ export async function decodeSyncCode(raw: string): Promise<FinanceAppState> {
   }
 
   const parsed = JSON.parse(jsonText) as FinanceAppState;
-  if (!parsed || !Array.isArray(parsed.transactions) || !Array.isArray(parsed.receipts)) {
+  if (!parsed || !Array.isArray(parsed.transactions)) {
     throw new Error('El código no contiene datos válidos de CashLog.');
   }
   return parsed;
@@ -160,6 +168,11 @@ export async function decodeSyncCode(raw: string): Promise<FinanceAppState> {
 export interface GistSyncResult {
   ok: boolean;
   state?: FinanceAppState;
+  connectedModules?: {
+    tickets?: ExternalTicketsData | null;
+    shifts?: ExternalShiftsData | null;
+  };
+  notInitialized?: boolean;
   gistId?: string;
   error?: string;
 }
@@ -172,47 +185,6 @@ function ghHeaders(token: string): Record<string, string> {
   };
 }
 
-/** Creates a brand-new private (secret) GitHub Gist if user doesn't have a gistId yet */
-export async function createPrivateGist(
-  token: string,
-  state: FinanceAppState
-): Promise<GistSyncResult> {
-  try {
-    const safe = sanitizeStateForRemote(state);
-    const res = await fetch('https://api.github.com/gists', {
-      method: 'POST',
-      headers: ghHeaders(token),
-      body: JSON.stringify({
-        description: 'CashLog — Sincronización privada de Finanzas y Tickets (PC ↔ Móvil)',
-        public: false,
-        files: {
-          [GIST_FILENAME]: {
-            content: JSON.stringify(safe, null, 2),
-          },
-        },
-      }),
-    });
-
-    if (!res.ok) {
-      return {
-        ok: false,
-        error:
-          res.status === 401
-            ? 'Token de GitHub inválido o sin permiso "gist".'
-            : `Error de GitHub al crear Gist (${res.status}).`,
-      };
-    }
-
-    const data = (await res.json()) as { id?: string };
-    if (!data.id) {
-      return { ok: false, error: 'GitHub no devolvió un ID de Gist válido.' };
-    }
-    return { ok: true, gistId: data.id };
-  } catch {
-    return { ok: false, error: 'Sin conexión con GitHub API.' };
-  }
-}
-
 export async function pushGistSync(
   token: string,
   gistId: string,
@@ -221,20 +193,46 @@ export async function pushGistSync(
   if (!token.trim()) {
     return { ok: false, error: 'Introduce tu token de GitHub con permiso "gist".' };
   }
+
+  const safe = sanitizeStateForRemote({ ...state, settings: { ...state.settings, gistId } });
+
   if (!gistId.trim()) {
-    return createPrivateGist(token, state);
+    try {
+      const res = await fetch('https://api.github.com/gists', {
+        method: 'POST',
+        headers: ghHeaders(token),
+        body: JSON.stringify({
+          description: 'Ecosistema Personal — Datos privados sincronizados (CashLog + TicketLog + Turnos)',
+          public: false,
+          files: {
+            [FINANCE_GIST_FILENAME]: { content: JSON.stringify(safe, null, 2) },
+          },
+        }),
+      });
+      if (!res.ok) {
+        return {
+          ok: false,
+          error:
+            res.status === 401
+              ? 'Token de GitHub inválido o sin permiso "gist".'
+              : `Error de GitHub al crear Gist (${res.status}).`,
+        };
+      }
+      const data = (await res.json()) as { id?: string };
+      if (!data.id) return { ok: false, error: 'GitHub no devolvió Gist ID.' };
+      return { ok: true, gistId: data.id };
+    } catch {
+      return { ok: false, error: 'Sin conexión con GitHub API.' };
+    }
   }
 
   try {
-    const safe = sanitizeStateForRemote({ ...state, settings: { ...state.settings, gistId } });
     const res = await fetch(`https://api.github.com/gists/${gistId.trim()}`, {
       method: 'PATCH',
       headers: ghHeaders(token),
       body: JSON.stringify({
         files: {
-          [GIST_FILENAME]: {
-            content: JSON.stringify(safe, null, 2),
-          },
+          [FINANCE_GIST_FILENAME]: { content: JSON.stringify(safe, null, 2) },
         },
       }),
     });
@@ -244,7 +242,7 @@ export async function pushGistSync(
         ok: false,
         error:
           res.status === 404
-            ? 'Gist no encontrado. Borra el Gist ID para crear uno nuevo automáticamente.'
+            ? 'Gist no encontrado.'
             : res.status === 401
             ? 'Token de GitHub inválido o caducado.'
             : `Error al guardar en GitHub Gist (${res.status}).`,
@@ -257,6 +255,10 @@ export async function pushGistSync(
   }
 }
 
+/**
+ * Pulls cashlog_finance_sync.json AND automatically reads sibling module files
+ * (tickets_compra.json from TicketLog, turnos_prosegur.json from Turnos) in the same Gist!
+ */
 export async function pullGistSync(token: string, gistId: string): Promise<GistSyncResult> {
   if (!token.trim() || !gistId.trim()) {
     return { ok: false, error: 'Configura tu Token de GitHub y Gist ID primero.' };
@@ -282,17 +284,61 @@ export async function pullGistSync(token: string, gistId: string): Promise<GistS
     const data = (await res.json()) as {
       files?: Record<string, { content?: string }>;
     };
-    const fileObj =
-      data.files?.[GIST_FILENAME] ?? Object.values(data.files ?? {})[0];
-    if (!fileObj?.content) {
-      return { ok: false, error: 'El Gist está vacío.' };
+    const files = data.files ?? {};
+
+    // 1. Parse sibling module: tickets_compra.json (TicketLog)
+    let tickets: ExternalTicketsData | null = null;
+    const ticketsRaw = files[TICKETS_GIST_FILENAME]?.content;
+    if (ticketsRaw) {
+      try {
+        const parsedTk = JSON.parse(ticketsRaw) as ExternalTicketsData;
+        if (parsedTk && Array.isArray(parsedTk.receipts)) {
+          tickets = {
+            updatedAt: parsedTk.updatedAt ?? Date.now(),
+            receipts: parsedTk.receipts,
+          };
+        }
+      } catch {
+        // ignore malformed sibling file
+      }
     }
 
-    const remote = JSON.parse(fileObj.content) as FinanceAppState;
-    if (!remote || !Array.isArray(remote.transactions)) {
-      return { ok: false, error: 'El contenido del Gist no tiene formato CashLog.' };
+    // 2. Parse sibling module: turnos_prosegur.json (future Turnos Prosegur)
+    let shifts: ExternalShiftsData | null = null;
+    const shiftsRaw = files[SHIFTS_GIST_FILENAME]?.content;
+    if (shiftsRaw) {
+      try {
+        const parsedSh = JSON.parse(shiftsRaw) as ExternalShiftsData;
+        if (parsedSh && typeof parsedSh === 'object') {
+          shifts = parsedSh;
+        }
+      } catch {
+        // ignore
+      }
     }
-    return { ok: true, state: remote, gistId: gistId.trim() };
+
+    // 3. Parse CashLog core file
+    const financeRaw = files[FINANCE_GIST_FILENAME]?.content;
+    if (!financeRaw) {
+      return {
+        ok: true,
+        notInitialized: true,
+        gistId: gistId.trim(),
+        connectedModules: { tickets, shifts },
+      };
+    }
+
+    const remote = JSON.parse(financeRaw) as FinanceAppState;
+    if (!remote || !Array.isArray(remote.transactions)) {
+      return { ok: false, error: 'El contenido de cashlog_finance_sync.json no es válido.' };
+    }
+
+    return {
+      ok: true,
+      state: remote,
+      connectedModules: { tickets, shifts },
+      gistId: gistId.trim(),
+    };
   } catch {
     return { ok: false, error: 'Sin conexión con GitHub.' };
   }

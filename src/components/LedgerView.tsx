@@ -4,12 +4,13 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ExternalLink,
   ReceiptText,
   Search,
   Trash2,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
-import { GROCERY_GROUP_META, type TransactionType } from '../types/finance';
+import { GROCERY_GROUP_META, TICKETLOG_URL, type TransactionType } from '../types/finance';
 import {
   formatEUR,
   formatMonthLabel,
@@ -20,10 +21,9 @@ import {
 
 export const LedgerView: React.FC = () => {
   const {
-    state,
+    allTransactions,
     selectedMonth,
     setSelectedMonth,
-    receiptMap,
     payslipMap,
     deleteTransaction,
   } = useFinance();
@@ -35,7 +35,7 @@ export const LedgerView: React.FC = () => {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return state.transactions
+    return allTransactions
       .filter((tx) => {
         if (scope === 'month' && !tx.date.startsWith(selectedMonth)) return false;
         if (filterType !== 'all' && tx.type !== filterType) return false;
@@ -49,29 +49,24 @@ export const LedgerView: React.FC = () => {
           return true;
         }
 
-        // Deep search inside scanned receipt items!
-        if (tx.receiptId) {
-          const rec = receiptMap.get(tx.receiptId);
-          if (rec?.items.some((it) => it.name.toLowerCase().includes(q))) {
-            return true;
-          }
+        if (tx.externalReceipt?.items?.some((it) => it.name.toLowerCase().includes(q))) {
+          return true;
         }
         return false;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [state.transactions, scope, selectedMonth, filterType, query, receiptMap]);
+  }, [allTransactions, scope, selectedMonth, filterType, query]);
 
   return (
     <div className="space-y-5 pb-24 md:pb-10">
-      {/* Header + Month Scope */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
             <ReceiptText className="w-5 h-5 text-emerald-400" />
-            Extracto y Tickets
+            Extracto Unificado
           </h2>
           <p className="text-xs text-zinc-400">
-            Busca cualquier gasto o incluso un producto concreto dentro de tus tickets escaneados
+            Combina tus movimientos propios con los tickets sincronizados automáticamente desde TicketLog
           </p>
         </div>
 
@@ -125,7 +120,7 @@ export const LedgerView: React.FC = () => {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar concepto, tienda o producto (ej. Mercadona, pollo, aceite, nómina...)"
+            placeholder="Buscar concepto, tienda o producto..."
             className="w-full rounded-xl bg-zinc-900 border border-zinc-800 pl-10 pr-4 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
           />
         </div>
@@ -163,10 +158,11 @@ export const LedgerView: React.FC = () => {
         ) : (
           filtered.map((tx) => {
             const meta = getCategoryMeta(tx.category);
-            const receipt = tx.receiptId ? receiptMap.get(tx.receiptId) : undefined;
+            const receipt = tx.externalReceipt;
             const payslip = tx.payslipId ? payslipMap.get(tx.payslipId) : undefined;
             const expandable = Boolean(receipt || payslip);
             const isOpen = expandedId === tx.id;
+            const isExternal = Boolean(tx.externalSource);
 
             return (
               <div key={tx.id} className="p-4 transition hover:bg-zinc-900">
@@ -184,13 +180,13 @@ export const LedgerView: React.FC = () => {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="font-bold text-sm text-white truncate">{tx.concept}</p>
-                        {receipt && (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
-                            🧾 Ticket ({receipt.items.length})
+                        {tx.externalSource === 'ticketlog' && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/30 text-[10px] font-bold text-amber-300">
+                            🔗 TicketLog
                           </span>
                         )}
                         {payslip && (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/30 text-[10px] font-bold text-amber-300">
+                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-bold text-emerald-300">
                             💼 Nómina
                           </span>
                         )}
@@ -201,7 +197,7 @@ export const LedgerView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0">
                     <span
                       className={`text-sm sm:text-base font-extrabold tabular-nums ${
                         tx.type === 'income'
@@ -219,7 +215,6 @@ export const LedgerView: React.FC = () => {
                       <button
                         onClick={() => setExpandedId(isOpen ? null : tx.id)}
                         className="p-1.5 rounded-lg bg-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
-                        title="Ver desglose"
                       >
                         {isOpen ? (
                           <ChevronUp className="w-4 h-4" />
@@ -229,35 +224,39 @@ export const LedgerView: React.FC = () => {
                       </button>
                     )}
 
-                    <button
-                      onClick={() => deleteTransaction(tx.id)}
-                      className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-zinc-800 transition cursor-pointer"
-                      title="Eliminar movimiento"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    {!isExternal && (
+                      <button
+                        onClick={() => deleteTransaction(tx.id)}
+                        className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-zinc-800 cursor-pointer"
+                        title="Eliminar movimiento"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {/* Expanded Receipt Details */}
+                {/* Expanded TicketLog Receipt Preview */}
                 {isOpen && receipt && (
                   <div className="mt-3 pt-3 border-t border-zinc-800/80 bg-zinc-950/60 rounded-xl p-3.5 space-y-2">
-                    <div className="flex items-center justify-between text-xs text-zinc-400">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
                       <span>
-                        Ticket completo de <strong className="text-zinc-200">{receipt.merchant}</strong> ({receipt.date})
+                        Ticket de <strong className="text-zinc-200">{receipt.merchant}</strong> ({receipt.date}) · Total {formatEUR(receipt.total)}
                       </span>
-                      <span className="font-bold text-zinc-200 tabular-nums">
-                        Total ticket: {formatEUR(receipt.total)}
-                      </span>
+                      <a
+                        href={TICKETLOG_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-bold"
+                      >
+                        Gestionar en TicketLog <ExternalLink className="w-3 h-3" />
+                      </a>
                     </div>
                     <div className="divide-y divide-zinc-800/50 text-xs">
                       {receipt.items.map((it) => {
                         const gm = GROCERY_GROUP_META[it.group];
                         return (
-                          <div
-                            key={it.id}
-                            className="py-1.5 flex items-center justify-between gap-2"
-                          >
+                          <div key={it.id} className="py-1.5 flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="text-zinc-500 tabular-nums">{it.quantity}×</span>
                               <span className="text-zinc-200 truncate">{it.name}</span>
@@ -282,9 +281,7 @@ export const LedgerView: React.FC = () => {
                   <div className="mt-3 pt-3 border-t border-zinc-800/80 bg-zinc-950/60 rounded-xl p-3.5 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
                     <div>
                       <span className="text-zinc-500">Salario Bruto</span>
-                      <p className="font-bold text-white mt-0.5">
-                        {formatEUR(payslip.grossSalary)}
-                      </p>
+                      <p className="font-bold text-white mt-0.5">{formatEUR(payslip.grossSalary)}</p>
                     </div>
                     <div>
                       <span className="text-zinc-500">Retención IRPF</span>

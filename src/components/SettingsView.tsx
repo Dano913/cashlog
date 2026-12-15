@@ -7,22 +7,25 @@ import {
   Copy,
   Database,
   Download,
-  KeyRound,
+  ExternalLink,
+  Layers,
   Link2,
   RefreshCw,
   RotateCcw,
   Settings,
   Smartphone,
-  Sparkles,
   Upload,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
+import { TICKETLOG_URL } from '../types/finance';
 import { toISODate } from '../utils/format';
 import {
   decodeGistPairingCode,
   decodeSyncCode,
   encodeGistPairingCode,
   encodeSyncCode,
+  SHIFTS_GIST_FILENAME,
+  TICKETS_GIST_FILENAME,
 } from '../utils/sync';
 
 interface SettingsViewProps {
@@ -61,7 +64,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     if (!token || !gistId) {
       setFeedback({
         type: 'err',
-        msg: 'Conecta primero tu Token de GitHub y pulsa "Sincronizar / Crear Gist" para generar el código de vinculación.',
+        msg: 'Conecta primero tu Token de GitHub y Gist ID para generar el código de vinculación.',
       });
       return;
     }
@@ -70,14 +73,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
       await navigator.clipboard.writeText(code);
       setFeedback({
         type: 'ok',
-        msg: 'Código de vinculación CASHLOGPAIR copiado. Pégalo en tu móvil para conectar el mismo Gist en 1 toque.',
+        msg: 'Código CASHLOGPAIR copiado. Pégalo en TicketLog o en tu móvil para conectar el mismo Gist en 1 toque.',
       });
     } catch {
       setFeedback({ type: 'err', msg: 'No se pudo copiar al portapapeles.' });
     }
   };
 
-  const handleApplyPairingCode = async (e: React.FormEvent) => {
+  const handleApplyPairingCode = (e: React.FormEvent) => {
     e.preventDefault();
     if (!pairCodeInput.trim()) return;
     try {
@@ -86,12 +89,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
       setPairCodeInput('');
       setFeedback({
         type: 'ok',
-        msg: '¡Dispositivo vinculado a tu GitHub Gist! Pulsa "Sincronizar ahora" para traer tus datos.',
+        msg: '¡Gist compartido vinculado! Pulsa "Sincronizar ahora" para traer tus datos y tickets.',
       });
     } catch (err) {
       setFeedback({
         type: 'err',
-        msg: err instanceof Error ? err.message : 'Código de vinculación no válido.',
+        msg: err instanceof Error ? err.message : 'Código no válido.',
       });
     }
   };
@@ -100,12 +103,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     try {
       const code = await encodeSyncCode(state);
       await navigator.clipboard.writeText(code);
-      setFeedback({
-        type: 'ok',
-        msg: 'Código comprimido copiado. Pégalo en tu móvil o PC para clonar tus datos.',
-      });
+      setFeedback({ type: 'ok', msg: 'Código comprimido CASHLOG1 copiado.' });
     } catch {
-      setFeedback({ type: 'err', msg: 'No se pudo copiar al portapapeles.' });
+      setFeedback({ type: 'err', msg: 'No se pudo copiar.' });
     }
   };
 
@@ -116,25 +116,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
       const parsed = await decodeSyncCode(pasteCode);
       applyImportedState(parsed);
       setPasteCode('');
-      setFeedback({ type: 'ok', msg: 'Datos restaurados correctamente desde el código.' });
+      setFeedback({ type: 'ok', msg: 'Datos restaurados correctamente.' });
     } catch (err) {
-      setFeedback({
-        type: 'err',
-        msg: err instanceof Error ? err.message : 'Código no válido.',
-      });
+      setFeedback({ type: 'err', msg: err instanceof Error ? err.message : 'Código inválido.' });
     }
   };
 
   const handleExportJSON = () => {
-    const json = exportBackupJSON();
-    const blob = new Blob([json], { type: 'application/json' });
+    const blob = new Blob([exportBackupJSON()], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = `cashlog-backup-${toISODate()}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    setFeedback({ type: 'ok', msg: 'Copia de seguridad JSON descargada.' });
+    setFeedback({ type: 'ok', msg: 'Backup JSON descargado.' });
   };
 
   const handleImportFile = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -143,11 +139,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     const reader = new FileReader();
     reader.onload = () => {
       const res = importBackupJSON(String(reader.result ?? ''));
-      if (res.ok) {
-        setFeedback({ type: 'ok', msg: 'Respaldo JSON restaurado correctamente.' });
-      } else {
-        setFeedback({ type: 'err', msg: res.error ?? 'Error al importar.' });
-      }
+      setFeedback({
+        type: res.ok ? 'ok' : 'err',
+        msg: res.ok ? 'Respaldo restaurado.' : res.error ?? 'Error al importar.',
+      });
     };
     reader.readAsText(f);
     e.target.value = '';
@@ -156,16 +151,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
   const hasGistReady = Boolean(
     state.settings.githubToken?.trim() && state.settings.gistId?.trim()
   );
+  const ticketCount = state.connectedModules?.tickets?.receipts.length ?? 0;
+  const hasShifts = Boolean(state.connectedModules?.shifts?.summaryByMonth);
 
   return (
     <div className="space-y-6 pb-24 md:pb-10 max-w-3xl">
       <div>
         <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
           <Settings className="w-5 h-5 text-emerald-400" />
-          Ajustes, GitHub Gist Sync e IA
+          Ajustes, Módulos Conectados y Gist
         </h2>
         <p className="text-xs text-zinc-400">
-          Sincronización 100 % en GitHub (Gist privado PC ↔ Móvil), objetivos de inversión y escáner IA
+          App Padre de Finanzas conectada con tus mini-apps mediante un único GitHub Gist privado
         </p>
       </div>
 
@@ -182,35 +179,94 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
         </div>
       )}
 
-      {/* 1. Install PWA */}
-      <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-start gap-3">
-          <Smartphone className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
-          <div>
-            <h3 className="font-bold text-sm text-white">Instalar como App en PC y Móvil (PWA)</h3>
-            <p className="text-xs text-zinc-400 mt-0.5">
-              Alojada en GitHub Pages: puedes instalarla en Brave/Chrome en PC o en tu móvil como app nativa.
+      {/* 1. Connected Ecosystem Modules */}
+      <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <Layers className="w-5 h-5 text-amber-400" />
+          <h3 className="font-bold text-base text-white">Módulos Conectados (Hub &amp; Spoke)</h3>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-white">🧾 TicketLog</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  ticketCount > 0
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {ticketCount > 0 ? `✓ ${ticketCount} tickets` : 'Sin datos aún'}
+              </span>
+            </div>
+            <p className="text-zinc-400">
+              Lee <code>{TICKETS_GIST_FILENAME}</code> automáticamente e importa tus gastos de súper y limpieza.
+            </p>
+            <a
+              href={TICKETLOG_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-bold"
+            >
+              Abrir TicketLog <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+
+          <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-white">🛡️ Turnos Prosegur</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  hasShifts ? 'bg-emerald-500/15 text-emerald-300' : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {hasShifts ? '✓ Conectado' : 'Listo para conectar'}
+              </span>
+            </div>
+            <p className="text-zinc-400">
+              Preparado para leer <code>{SHIFTS_GIST_FILENAME}</code> con tu previsión salarial mensual.
             </p>
           </div>
         </div>
-        {canInstallPWA && (
-          <button
-            onClick={onInstallPWA}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-bold text-xs cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            Instalar App
-          </button>
-        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+          <div>
+            <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
+              Objetivo mensual a enviar a Inversión (€)
+            </label>
+            <input
+              type="number"
+              step="10"
+              value={state.settings.monthlyInvestmentTarget}
+              onChange={(e) =>
+                updateSettings({
+                  monthlyInvestmentTarget: Math.max(0, Number(e.target.value) || 0),
+                })
+              }
+              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-white tabular-nums"
+            />
+          </div>
+
+          <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer self-end pb-2">
+            <input
+              type="checkbox"
+              checked={state.settings.splitTicketLogHousehold}
+              onChange={(e) => updateSettings({ splitTicketLogHousehold: e.target.checked })}
+              className="accent-emerald-500 w-4 h-4"
+            />
+            Separar Hogar/Limpieza e Higiene de los tickets de TicketLog
+          </label>
+        </div>
       </section>
 
-      {/* 2. GitHub Gist Private Cloud Sync (like dawFP-tracker!) */}
+      {/* 2. GitHub Gist Shared Sync */}
       <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Cloud className="w-5 h-5 text-sky-400" />
             <h3 className="font-bold text-base text-white">
-              Sincronización en GitHub Gist Privado (PC ↔ Móvil)
+              GitHub Gist Compartido (PC ↔ Móvil ↔ Módulos)
             </h3>
           </div>
           <span className="text-xs text-zinc-400">
@@ -221,10 +277,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
               : 'Local'}
           </span>
         </div>
-
-        <p className="text-xs text-zinc-400">
-          Igual que tu tracker de estudios: usa tu <strong>GitHub Personal Access Token</strong> (con permiso <code>gist</code>). Deja el Gist ID vacío la primera vez y se creará un Gist secreto automáticamente.
-        </p>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
@@ -242,13 +294,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
 
           <div>
             <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
-              Gist ID (vacío = crear nuevo automático)
+              Gist ID compartido (vacío = crear nuevo)
             </label>
             <input
               type="text"
               value={state.settings.gistId ?? ''}
               onChange={(e) => updateSettings({ gistId: e.target.value })}
-              placeholder="Se rellena solo al crear Gist"
+              placeholder="Mismo ID que en TicketLog"
               className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-200 font-mono focus:outline-none focus:border-sky-400"
             />
           </div>
@@ -261,7 +313,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             onChange={(e) => updateSettings({ autoCloudSync: e.target.checked })}
             className="accent-emerald-500 w-4 h-4"
           />
-          Sincronizar y fusionar automáticamente al abrir o guardar cambios
+          Sincronizar y actualizar módulos automáticamente
         </label>
 
         <div className="flex flex-wrap gap-2">
@@ -271,151 +323,113 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-xs cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            {state.settings.gistId?.trim() ? 'Sincronizar ahora' : 'Crear Gist Privado y Conectar'}
+            {state.settings.gistId?.trim() ? 'Sincronizar ahora' : 'Crear Gist y Conectar'}
           </button>
           <button
             type="button"
             onClick={() => void handleCloudAction('push')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 text-zinc-200 font-semibold text-xs cursor-pointer"
           >
             <CloudUpload className="w-3.5 h-3.5" />
-            Forzar subida
+            Subir
           </button>
           <button
             type="button"
             onClick={() => void handleCloudAction('pull')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 text-zinc-200 font-semibold text-xs cursor-pointer"
           >
             <CloudDownload className="w-3.5 h-3.5" />
-            Forzar descarga
+            Descargar
           </button>
           {hasGistReady && (
             <button
               type="button"
               onClick={() => void handleCopyPairingCode()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer"
             >
               <Link2 className="w-3.5 h-3.5" />
-              Copiar código para vincular Móvil
+              Copiar código vinculación
             </button>
           )}
         </div>
 
-        {/* 1-Paste Pairing Input for second device */}
         <form onSubmit={handleApplyPairingCode} className="flex gap-2 pt-1">
           <input
             type="text"
             value={pairCodeInput}
             onChange={(e) => setPairCodeInput(e.target.value)}
-            placeholder="¿En el móvil? Pega aquí el código CASHLOGPAIR:... para vincular en 1 paso"
+            placeholder="Pega CASHLOGPAIR:... o TICKETLOGPAIR:... para vincular en 1 paso"
             className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200 focus:outline-none"
           />
           <button
             type="submit"
-            className="px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white cursor-pointer"
+            className="px-3.5 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-white cursor-pointer"
           >
             Vincular
           </button>
         </form>
 
-        {cloudSyncMessage && (
-          <p className="text-[11px] text-zinc-500">{cloudSyncMessage}</p>
-        )}
+        {cloudSyncMessage && <p className="text-[11px] text-zinc-500">{cloudSyncMessage}</p>}
       </section>
 
-      {/* 3. Financial Preferences & AI Key */}
-      <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
-        <div className="flex items-center gap-2">
-          <Sparkles className="w-5 h-5 text-amber-400" />
-          <h3 className="font-bold text-base text-white">
-            Objetivo de Inversión y Motor de Escáner IA
-          </h3>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
-              Objetivo mensual a enviar a Inversión (€)
-            </label>
-            <input
-              type="number"
-              step="10"
-              value={state.settings.monthlyInvestmentTarget}
-              onChange={(e) =>
-                updateSettings({
-                  monthlyInvestmentTarget: Math.max(0, Number(e.target.value) || 0),
-                })
-              }
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm font-bold text-white tabular-nums focus:outline-none focus:border-emerald-500"
-            />
+      {/* 3. Install PWA */}
+      {canInstallPWA && (
+        <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Smartphone className="w-5 h-5 text-emerald-400" />
+            <div>
+              <h3 className="font-bold text-sm text-white">Instalar CashLog como App (PWA)</h3>
+              <p className="text-xs text-zinc-400">Acceso directo en PC y móvil</p>
+            </div>
           </div>
+          <button
+            onClick={onInstallPWA}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-emerald-500 text-zinc-950 font-bold text-xs cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            Instalar
+          </button>
+        </section>
+      )}
 
-          <div>
-            <label className="block text-[11px] font-semibold text-zinc-400 mb-1 flex items-center gap-1">
-              <KeyRound className="w-3 h-3 text-amber-400" />
-              Clave IA Visión (Groq gsk_*, Gemini, OpenRouter u OpenAI)
-            </label>
-            <input
-              type="password"
-              value={state.settings.geminiApiKey ?? ''}
-              onChange={(e) => updateSettings({ geminiApiKey: e.target.value })}
-              placeholder="gsk_... (Groq gratis) o AIza..."
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-200 focus:outline-none focus:border-amber-400"
-            />
-          </div>
-        </div>
-
-        <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={state.settings.autoSplitReceipts}
-            onChange={(e) => updateSettings({ autoSplitReceipts: e.target.checked })}
-            className="accent-emerald-500 w-4 h-4"
-          />
-          Separar por defecto productos de Limpieza/Hogar e Higiene al escanear tickets de supermercado
-        </label>
-      </section>
-
-      {/* 4. Offline Sync Code + JSON Backup + Reset */}
+      {/* 4. Backup & Reset */}
       <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
         <div className="flex items-center gap-2">
           <Database className="w-5 h-5 text-emerald-400" />
-          <h3 className="font-bold text-base text-white">Respaldo Manual y Gestión de Datos</h3>
+          <h3 className="font-bold text-base text-white">Respaldo y Datos</h3>
         </div>
 
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             onClick={handleExportJSON}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-100 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 text-xs font-semibold text-zinc-100 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            Descargar Backup JSON
+            Exportar JSON
           </button>
-
           <input
             ref={fileInputRef}
             type="file"
             accept="application/json,.json"
-            className="hidden"
+            className="sr-only"
             onChange={handleImportFile}
           />
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-100 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 text-xs font-semibold text-zinc-100 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             Importar JSON
           </button>
-
           <button
             type="button"
             onClick={() => void handleCopySyncCode()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-emerald-300 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-zinc-800 text-xs font-semibold text-emerald-300 cursor-pointer"
           >
             <Copy className="w-3.5 h-3.5" />
-            Copiar código comprimido
+            Copiar código
           </button>
         </div>
 
@@ -424,12 +438,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             type="text"
             value={pasteCode}
             onChange={(e) => setPasteCode(e.target.value)}
-            placeholder="Pega aquí un código CASHLOG1:... para restaurar copia puntual"
+            placeholder="Pega código CASHLOG1:... para restaurar copia puntual"
             className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200 focus:outline-none"
           />
           <button
             type="submit"
-            className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-bold text-white cursor-pointer"
+            className="px-4 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-white cursor-pointer"
           >
             Aplicar
           </button>
@@ -440,7 +454,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             <button
               type="button"
               onClick={clearDemoData}
-              className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 text-xs font-bold cursor-pointer"
+              className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-bold cursor-pointer"
             >
               Limpiar solo datos de ejemplo
             </button>
@@ -450,7 +464,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             <button
               type="button"
               onClick={() => setConfirmReset(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-300 text-xs font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/10 border border-rose-500/25 text-rose-300 text-xs font-semibold cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Borrar todos los datos
@@ -463,11 +477,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
                 onClick={() => {
                   resetAllData();
                   setConfirmReset(false);
-                  setFeedback({ type: 'ok', msg: 'Todos los datos se han reiniciado en blanco.' });
+                  setFeedback({ type: 'ok', msg: 'Datos de CashLog borrados.' });
                 }}
                 className="px-3 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-bold cursor-pointer"
               >
-                Sí, borrar todo
+                Sí, borrar
               </button>
               <button
                 type="button"

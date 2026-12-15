@@ -312,7 +312,7 @@ export const QuickAddView: React.FC<QuickAddViewProps> = ({ onNavigate }) => {
                 type="text"
                 value={payCompany}
                 onChange={(e) => setPayCompany(e.target.value)}
-                placeholder="Prosegur / Empresa"
+                placeholder="Nombre de tu empresa"
                 className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-amber-400"
               />
             </div>

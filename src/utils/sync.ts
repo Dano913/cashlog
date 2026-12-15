@@ -8,7 +8,7 @@ const SYNC_PREFIX = 'CASHLOG1:';
 const PAIR_PREFIX = 'CASHLOGPAIR:';
 export const FINANCE_GIST_FILENAME = 'cashlog_finance_sync.json';
 export const TICKETS_GIST_FILENAME = 'tickets_compra.json';
-export const SHIFTS_GIST_FILENAME = 'turnos_prosegur.json';
+export const SHIFTS_GIST_FILENAME = 'turnos_nominas.json';
 
 function sanitizeStateForRemote(state: FinanceAppState): FinanceAppState {
   return {
@@ -41,9 +41,11 @@ export function decodeGistPairingCode(raw: string): { token: string; gistId: str
     ? trimmed.slice(PAIR_PREFIX.length)
     : trimmed.startsWith('TICKETLOGPAIR:')
     ? trimmed.slice('TICKETLOGPAIR:'.length)
+    : trimmed.startsWith('SHIFTLOGPAIR:')
+    ? trimmed.slice('SHIFTLOGPAIR:'.length)
     : '';
   if (!b64) {
-    throw new Error('Pega un código CASHLOGPAIR:... o TICKETLOGPAIR:...');
+    throw new Error('Pega un código CASHLOGPAIR:..., TICKETLOGPAIR:... o SHIFTLOGPAIR:...');
   }
   const decoded = JSON.parse(atob(b64)) as { t?: string; g?: string };
   if (!decoded.t || !decoded.g) {
@@ -257,7 +259,7 @@ export async function pushGistSync(
 
 /**
  * Pulls cashlog_finance_sync.json AND automatically reads sibling module files
- * (tickets_compra.json from TicketLog, turnos_prosegur.json from Turnos) in the same Gist!
+ * (tickets_compra.json from TicketLog, turnos_nominas.json from ShiftLog) in the same Gist!
  */
 export async function pullGistSync(token: string, gistId: string): Promise<GistSyncResult> {
   if (!token.trim() || !gistId.trim()) {
@@ -303,7 +305,7 @@ export async function pullGistSync(token: string, gistId: string): Promise<GistS
       }
     }
 
-    // 2. Parse sibling module: turnos_prosegur.json (future Turnos Prosegur)
+    // 2. Parse sibling module: turnos_nominas.json (ShiftLog)
     let shifts: ExternalShiftsData | null = null;
     const shiftsRaw = files[SHIFTS_GIST_FILENAME]?.content;
     if (shiftsRaw) {

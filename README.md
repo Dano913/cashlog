@@ -6,7 +6,7 @@ Funciona como el **Hub central** que combina tus finanzas con tus mini-apps espe
 
 - **`cashlog_finance_sync.json`** (escrito por CashLog): ingresos, nóminas, gastos sueltos, fijos/suscripciones, presupuestos y aportaciones a inversión (`DCA`).
 - **`tickets_compra.json`** (leído automáticamente de [TicketLog](https://dano913.github.io/ticketlog/)): importa tus compras de supermercado y separa automáticamente *Hogar/Limpieza* e *Higiene* del gasto de *Comida*.
-- **`turnos_prosegur.json`** (preparado para el módulo de Turnos Prosegur): previsión salarial mensual.
+- **`turnos_nominas.json`** (leído automáticamente de [ShiftLog](https://dano913.github.io/shiftlog/)): horas, turnos y nóminas mensuales.
 
 ## Desarrollo y Publicación
 

@@ -53,7 +53,7 @@ export function createInitialDemoState(): FinanceAppState {
   const payslips: PayslipRecord[] = [
     {
       id: 'pay_demo_1',
-      company: 'Prosegur / Empresa',
+      company: 'Mi Empresa',
       month: prevMonth2,
       date: `${prevMonth2}-28`,
       grossSalary: 2350,
@@ -67,7 +67,7 @@ export function createInitialDemoState(): FinanceAppState {
     },
     {
       id: 'pay_demo_2',
-      company: 'Prosegur / Empresa',
+      company: 'Mi Empresa',
       month: prevMonth1,
       date: `${prevMonth1}-28`,
       grossSalary: 2350,
@@ -81,7 +81,7 @@ export function createInitialDemoState(): FinanceAppState {
     },
     {
       id: 'pay_demo_3',
-      company: 'Prosegur / Empresa',
+      company: 'Mi Empresa',
       month: curMonth,
       date: dCur1,
       grossSalary: 2450,

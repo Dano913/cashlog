@@ -119,7 +119,7 @@ export interface UserSettings {
   splitTicketLogHousehold: boolean;
   autoCloudSync: boolean;
   githubToken?: string; // Local only
-  gistId?: string; // Shared Gist ID across CashLog + TicketLog + Turnos Prosegur
+  gistId?: string; // Shared Gist ID across CashLog + TicketLog + ShiftLog
 }
 
 export interface FinanceAppState {

@@ -362,7 +362,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
               <div className="flex items-center gap-2 text-zinc-300">
                 <Link2 className="w-4 h-4 text-amber-400 shrink-0" />
                 <span>
-                  <strong className="text-white">TicketLog:</strong>{' '}
+                  <strong className="text-white">Cesto:</strong>{' '}
                   {connectedTicketCount > 0
                     ? `${connectedTicketCount} ticket(s) sincronizados`
                     : 'Sin tickets en Gist aún'}
@@ -377,7 +377,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 font-bold text-amber-400 hover:text-amber-300 shrink-0"
               >
-                Abrir TicketLog <ExternalLink className="w-3.5 h-3.5" />
+                Abrir Cesto <ExternalLink className="w-3.5 h-3.5" />
               </a>
             </div>
 
@@ -578,7 +578,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                             </p>
                             <p className="text-[11px] text-zinc-500">
                               {formatShortDate(tx.date)} · {meta.shortLabel}
-                              {tx.externalSource === 'ticketlog' ? ' · 🔗 TicketLog' : ''}
+                              {tx.externalSource === 'ticketlog' ? ' · 🔗 Cesto' : ''}
                             </p>
                           </div>
                           <span

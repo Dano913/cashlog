@@ -189,7 +189,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="font-bold text-sm text-white">🧾 TicketLog</span>
+              <span className="font-bold text-sm text-white">🧾 Cesto</span>
               <span
                 className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                   ticketCount > 0
@@ -209,7 +209,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-bold"
             >
-              Abrir TicketLog <ExternalLink className="w-3 h-3" />
+              Abrir Cesto <ExternalLink className="w-3 h-3" />
             </a>
           </div>
 
@@ -263,7 +263,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
               onChange={(e) => updateSettings({ splitTicketLogHousehold: e.target.checked })}
               className="accent-emerald-500 w-4 h-4"
             />
-            Separar Hogar/Limpieza e Higiene de los tickets de TicketLog
+            Separar Hogar/Limpieza e Higiene de los tickets de Cesto
           </label>
         </div>
       </section>

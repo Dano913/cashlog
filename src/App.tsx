@@ -107,7 +107,7 @@ const CashLogShell: React.FC = () => {
             rel="noopener noreferrer"
             className="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-300 text-xs font-bold transition"
           >
-            <span>🧾 Abrir TicketLog</span>
+            <span>🧾 Abrir Cesto</span>
             <ExternalLink className="w-3.5 h-3.5" />
           </a>
 
@@ -170,7 +170,7 @@ const CashLogShell: React.FC = () => {
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-400/15 border border-amber-400/30 text-amber-300 text-xs font-bold"
           >
-            TicketLog <ExternalLink className="w-3 h-3" />
+            Cesto <ExternalLink className="w-3 h-3" />
           </a>
         </header>
 

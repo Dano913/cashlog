@@ -66,7 +66,7 @@ export const LedgerView: React.FC = () => {
             Extracto Unificado
           </h2>
           <p className="text-xs text-zinc-400">
-            Combina tus movimientos propios con los tickets sincronizados automáticamente desde TicketLog
+            Combina tus movimientos propios con los tickets sincronizados automáticamente desde Cesto
           </p>
         </div>
 
@@ -182,7 +182,7 @@ export const LedgerView: React.FC = () => {
                         <p className="font-bold text-sm text-white truncate">{tx.concept}</p>
                         {tx.externalSource === 'ticketlog' && (
                           <span className="px-2 py-0.5 rounded-md bg-amber-400/15 border border-amber-400/30 text-[10px] font-bold text-amber-300">
-                            🔗 TicketLog
+                            🔗 Cesto
                           </span>
                         )}
                         {payslip && (
@@ -249,7 +249,7 @@ export const LedgerView: React.FC = () => {
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-bold"
                       >
-                        Gestionar en TicketLog <ExternalLink className="w-3 h-3" />
+                        Gestionar en Cesto <ExternalLink className="w-3 h-3" />
                       </a>
                     </div>
                     <div className="divide-y divide-zinc-800/50 text-xs">

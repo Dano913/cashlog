@@ -352,6 +352,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
         </form>
 
         {cloudSyncMessage && <p className="text-[11px] text-zinc-500">{cloudSyncMessage}</p>}
+        {feedback && (
+          <p className={`text-[11px] ${feedback.type === 'ok' ? 'text-emerald-300' : 'text-rose-300'}`}>
+            {feedback.msg}
+          </p>
+        )}
       </section>
 
       {/* 3. Install PWA */}

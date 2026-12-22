@@ -54,7 +54,7 @@
 |---|---|---|---|
 | NFR-001 | Maintainability | Build TypeScript/Vite sin errores | `npm run build` |
 | NFR-002 | Reliability | Persistencia local + backup export | Manual; tests pendientes |
-| NFR-003 | Security | Sin secretos en Git; pairing v2 sin token; Gist cifrado AES-GCM; token/frase solo en sesión | `pos project verify cashlog`; tests `syncCrypto` |
+| NFR-003 | Security | Sin secretos en Git; pairing de un solo uso; sync Personal OS cifrado AES-GCM; token/frase solo en sesión | `pos project verify cashlog`; tests `syncCrypto` |
 | NFR-004 | Compatibility | Mantener compatibilidad de contratos Gist con Cesto/Leson | Tests de contrato pendientes |
 
 ## 6. Data requirements

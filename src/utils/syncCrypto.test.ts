@@ -3,6 +3,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ALL_PAIR_PREFIXES,
+  SYNC_API_BASE,
+  pairSyncDevice,
+  syncApiGet,
+  syncApiPut,
   PAIR_CODE_VERSION,
   SYNC_ENVELOPE_FORMAT,
   SYNC_SCHEMA_VERSION,
@@ -114,4 +118,48 @@ test('schemaVersion rechaza versiones futuras y acepta legacy sin campo', () => 
   assert.doesNotThrow(() => assertSupportedSchemaVersion({}));
   assert.doesNotThrow(() => assertSupportedSchemaVersion({ schemaVersion: 1 }));
   assert.throws(() => assertSupportedSchemaVersion({ schemaVersion: 2 }), /no soportada/);
+});
+
+
+test('cliente API de sync: pairing, GET, PUT y conflicto', async () => {
+  const calls: Array<{ url: string; opts: RequestInit }> = [];
+  const responses = [
+    new Response(JSON.stringify({ ok: true, deviceId: 'dev_1', deviceName: 'Móvil', scopes: ['shifts'], token: 'tok' }), { status: 200 }),
+    new Response(JSON.stringify({ app: 'shifts', version: 2, schemaVersion: 1, payload: { x: 1 }, updatedAt: '2026-12-22T00:00:00Z' }), { status: 200 }),
+    new Response(JSON.stringify({ ok: true, app: 'shifts', version: 3, updatedAt: '2026-12-22T00:01:00Z' }), { status: 200 }),
+    new Response(JSON.stringify({ error: 'conflict', currentVersion: 3 }), { status: 409 }),
+  ];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string | URL | Request, opts: RequestInit = {}) => {
+    calls.push({ url: String(url), opts });
+    const next = responses.shift();
+    if (!next) throw new Error('sin respuesta simulada');
+    return next;
+  }) as typeof fetch;
+  try {
+    const paired = await pairSyncDevice('ABCD-EFGH-JKLM', 'Móvil');
+    assert.equal(paired.ok, true);
+    assert.equal(paired.token, 'tok');
+    assert.equal(calls[0].url, `${SYNC_API_BASE}/auth/pair`);
+    assert.equal(calls[0].opts.method, 'POST');
+    assert.deepEqual(JSON.parse(String(calls[0].opts.body)), { code: 'ABCD-EFGH-JKLM', deviceName: 'Móvil' });
+
+    const got = await syncApiGet('tok', 'shifts');
+    assert.equal(got.ok, true);
+    assert.equal(got.version, 2);
+    assert.equal(calls[1].url, `${SYNC_API_BASE}/sync/shifts`);
+    assert.equal((calls[1].opts.headers as Record<string, string>).Authorization, 'Bearer tok');
+
+    const put = await syncApiPut('tok', 'shifts', 1, { x: 2 }, 2);
+    assert.equal(put.ok, true);
+    assert.equal(put.version, 3);
+    assert.deepEqual(JSON.parse(String(calls[2].opts.body)), { schemaVersion: 1, payload: { x: 2 }, baseVersion: 2 });
+
+    const conflict = await syncApiPut('tok', 'shifts', 1, { x: 2 }, 1);
+    assert.equal(conflict.ok, false);
+    assert.equal(conflict.conflict, true);
+    assert.equal(conflict.currentVersion, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

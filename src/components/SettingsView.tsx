@@ -9,7 +9,6 @@ import {
   Download,
   ExternalLink,
   Layers,
-  Link2,
   RefreshCw,
   RotateCcw,
   Settings,
@@ -20,14 +19,18 @@ import { useFinance } from '../context/FinanceContext';
 import { TICKETLOG_URL } from '../types/finance';
 import { toISODate } from '../utils/format';
 import {
-  decodeGistPairingCode,
   decodeSyncCode,
-  encodeGistPairingCode,
   encodeSyncCode,
-  SHIFTS_GIST_FILENAME,
-  TICKETS_GIST_FILENAME,
+  SHIFTS_APP_ID,
+  SYNC_APP_ID,
+  TICKETS_APP_ID,
 } from '../utils/sync';
-import { SESSION_KEYS, readSessionValue, writeSessionValue } from '../utils/syncCrypto';
+import {
+  SESSION_KEYS,
+  pairSyncDevice,
+  readSessionValue,
+  writeSessionValue,
+} from '../utils/syncCrypto';
 
 interface SettingsViewProps {
   canInstallPWA: boolean;
@@ -55,6 +58,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
   const [passphraseInput, setPassphraseInput] = useState(
     readSessionValue(SESSION_KEYS.syncPassphrase)
   );
+  const [paired, setPaired] = useState(Boolean(readSessionValue(SESSION_KEYS.syncToken).trim()));
   const [confirmReset, setConfirmReset] = useState(false);
 
   const handleCloudAction = async (mode: 'push' | 'pull' | 'auto') => {
@@ -62,50 +66,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     setFeedback({ type: res.ok ? 'ok' : 'err', msg: res.msg });
   };
 
-  const handleCopyPairingCode = async () => {
-    const gistId = state.settings.gistId?.trim() ?? '';
-    if (!gistId) {
-      setFeedback({
-        type: 'err',
-        msg: 'Conecta primero tu Gist ID para generar el código de vinculación.',
-      });
-      return;
-    }
-    try {
-      const code = encodeGistPairingCode(gistId);
-      await navigator.clipboard.writeText(code);
-      setFeedback({
-        type: 'ok',
-        msg: 'Código CASHLOGPAIR v2 copiado (solo Gist ID, sin token). Introduce tu token y la frase de cifrado en el otro dispositivo.',
-      });
-    } catch {
-      setFeedback({ type: 'err', msg: 'No se pudo copiar al portapapeles.' });
-    }
-  };
-
-  const handleApplyPairingCode = (e: React.FormEvent) => {
+  const handleApplyPairingCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pairCodeInput.trim()) return;
-    try {
-      const decoded = decodeGistPairingCode(pairCodeInput);
-      updateSettings({
-        ...(decoded.legacyToken ? { githubToken: decoded.legacyToken } : {}),
-        gistId: decoded.gistId,
-        autoCloudSync: true,
-      });
-      setPairCodeInput('');
-      setFeedback({
-        type: 'ok',
-        msg: decoded.isLegacy
-          ? 'Código antiguo: incluía tu token y se ha importado. Rota ese token y genera un código nuevo (solo Gist ID). Introduce la frase de cifrado y pulsa "Sincronizar ahora".'
-          : 'Gist vinculado (solo Gist ID). Introduce tu token de GitHub y la frase de cifrado en este dispositivo y pulsa "Sincronizar ahora".',
-      });
-    } catch (err) {
-      setFeedback({
-        type: 'err',
-        msg: err instanceof Error ? err.message : 'Código no válido.',
-      });
+    const result = await pairSyncDevice(pairCodeInput.trim());
+    if (!result.ok || !result.token) {
+      setFeedback({ type: 'err', msg: result.error ?? 'No se pudo emparejar el dispositivo.' });
+      return;
     }
+    writeSessionValue(SESSION_KEYS.syncToken, result.token);
+    updateSettings({ autoCloudSync: true });
+    setPaired(true);
+    setPairCodeInput('');
+    const scopes = result.scopes?.length ? result.scopes.join(', ') : 'sin alcances';
+    setFeedback({
+      type: 'ok',
+      msg: `Dispositivo emparejado (${scopes}). Configura la frase de cifrado y pulsa "Sincronizar ahora".`,
+    });
   };
 
   const handleCopySyncCode = async () => {
@@ -157,7 +134,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     e.target.value = '';
   };
 
-  const hasGistReady = Boolean(state.settings.gistId?.trim());
   const ticketCount = state.connectedModules?.tickets?.receipts.length ?? 0;
   const hasShifts = Boolean(state.connectedModules?.shifts?.summaryByMonth);
 
@@ -166,10 +142,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
       <div>
         <h2 className="text-xl font-extrabold text-white flex items-center gap-2">
           <Settings className="w-5 h-5 text-emerald-400" />
-          Ajustes, Módulos Conectados y Gist
+          Ajustes, Módulos Conectados y Sync
         </h2>
         <p className="text-xs text-zinc-400">
-          App Padre de Finanzas conectada con tus mini-apps mediante un único GitHub Gist privado
+          App Padre de Finanzas conectada con tus mini-apps mediante el servicio de sincronización Personal OS
         </p>
       </div>
 
@@ -208,7 +184,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
               </span>
             </div>
             <p className="text-zinc-400">
-              Lee <code>{TICKETS_GIST_FILENAME}</code> automáticamente e importa tus gastos de súper y limpieza.
+              Lee los datos de la app <code>{TICKETS_APP_ID}</code> (Cesto) e importa tus gastos de súper y limpieza. Requiere alcance <code>tickets:ro</code>.
             </p>
             <a
               href={TICKETLOG_URL}
@@ -232,7 +208,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
               </span>
             </div>
             <p className="text-zinc-400">
-              Lee <code>{SHIFTS_GIST_FILENAME}</code> con tus horas, turnos y previsión salarial mensual.
+              Lee los datos de la app <code>{SHIFTS_APP_ID}</code> (Leson) con tus horas, turnos y previsión salarial mensual. Requiere alcance <code>shifts:ro</code>.
             </p>
             <a
               href="https://dano913.github.io/shiftlog/"
@@ -275,26 +251,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
         </div>
       </section>
 
-      {/* 2. GitHub Gist Shared Sync */}
+      {/* 2. Personal OS Sync */}
       <section className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-5 space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Cloud className="w-5 h-5 text-sky-400" />
             <h3 className="font-bold text-base text-white">
-              GitHub Gist Compartido (PC ↔ Móvil ↔ Módulos)
+              Sincronización Personal OS (cifrada)
             </h3>
           </div>
           <span className="text-xs text-zinc-400">
-            {cloudSyncStatus === 'syncing'
+            App: <code>{SYNC_APP_ID}</code> · {cloudSyncStatus === 'syncing'
               ? 'Sincronizando...'
               : cloudSyncStatus === 'synced'
-              ? '✓ Gist al día'
+              ? '✓ Personal OS al día'
+              : paired
+              ? 'Emparejado'
               : 'Local'}
           </span>
         </div>
 
         <p className="text-xs text-zinc-400">
-          Los datos del Gist se guardan cifrados (AES-GCM). Usa la <strong>misma frase de cifrado</strong> en Velt, Cesto y Leson; el token de GitHub se introduce en cada dispositivo y no viaja en el código de vinculación.
+          Sincroniza con el <strong>servicio propio de Personal OS</strong> (HTTPS por Tailscale). Empareja
+          este dispositivo con un código de un solo uso generado en el PC:
+          <code> pos sync pair --device "..." --scope cashlog --scope tickets:ro --scope shifts:ro</code>.
+          Usa la misma <strong>frase de cifrado</strong> que Cesto y Leson; el token de dispositivo vive
+          solo en esta pestaña y los datos se cifran AES-GCM en cliente.
         </p>
 
         <div>
@@ -312,36 +294,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-400"
           />
           <p className="mt-1 text-[11px] text-zinc-500">
-            Obligatoria para leer/escribir el Gist. Si la pierdes, no podrás descifrar los datos remotos; guarda una copia en Vaultwarden.
+            Obligatoria para leer/escribir en el servicio. Si la pierdes, no podrás descifrar los datos remotos; guarda una copia en Vaultwarden.
           </p>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
-              GitHub Token (permiso gist; solo en esta pestaña)
-            </label>
-            <input
-              type="password"
-              value={state.settings.githubToken ?? ''}
-              onChange={(e) => updateSettings({ githubToken: e.target.value })}
-              placeholder="ghp_... o github_pat_..."
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-400"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
-              Gist ID compartido (vacío = crear nuevo)
-            </label>
-            <input
-              type="text"
-              value={state.settings.gistId ?? ''}
-              onChange={(e) => updateSettings({ gistId: e.target.value })}
-              placeholder="Mismo ID que en TicketLog"
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-zinc-200 font-mono focus:outline-none focus:border-sky-400"
-            />
-          </div>
         </div>
 
         <label className="flex items-center gap-2.5 text-xs text-zinc-300 cursor-pointer">
@@ -361,7 +315,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-zinc-950 font-bold text-xs cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            {state.settings.gistId?.trim() ? 'Sincronizar ahora' : 'Crear Gist y Conectar'}
+            Sincronizar ahora
           </button>
           <button
             type="button"
@@ -379,31 +333,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
             <CloudDownload className="w-3.5 h-3.5" />
             Descargar
           </button>
-          {hasGistReady && (
-            <button
-              type="button"
-              onClick={() => void handleCopyPairingCode()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold text-xs cursor-pointer"
-            >
-              <Link2 className="w-3.5 h-3.5" />
-              Copiar código vinculación
-            </button>
-          )}
         </div>
 
-        <form onSubmit={handleApplyPairingCode} className="flex gap-2 pt-1">
+        <form onSubmit={(e) => void handleApplyPairingCode(e)} className="flex gap-2 pt-1">
           <input
-            type="text"
+            type="password"
             value={pairCodeInput}
             onChange={(e) => setPairCodeInput(e.target.value)}
-            placeholder="Pega CASHLOGPAIR:... o TICKETLOGPAIR:... para vincular en 1 paso"
+            placeholder="Código de emparejamiento XXXX-XXXX-XXXX"
             className="flex-1 rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200 focus:outline-none"
           />
           <button
             type="submit"
             className="px-3.5 py-2 rounded-xl bg-zinc-800 text-xs font-bold text-white cursor-pointer"
           >
-            Vincular
+            Emparejar
           </button>
         </form>
 

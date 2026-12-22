@@ -365,7 +365,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
                   <strong className="text-white">Cesto:</strong>{' '}
                   {connectedTicketCount > 0
                     ? `${connectedTicketCount} ticket(s) sincronizados`
-                    : 'Sin tickets en Gist aún'}
+                    : 'Sin tickets sincronizados aún'}
                   {shiftEstimate?.estimatedNet
                     ? ` · Turnos est.: ${formatEUR(shiftEstimate.estimatedNet)}`
                     : ''}

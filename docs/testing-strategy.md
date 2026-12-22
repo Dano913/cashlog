@@ -9,7 +9,7 @@
 ## 2. Scope and risk
 
 - **Critical flows**: proyección de tickets/ingresos desde Gist, split de
-  categorías, presupuestos, recurrentes/DCA, import/export y sync/merge Gist.
+  categorías, presupuestos, recurrentes/DCA, import/export y sync Personal OS / merge.
 - **Main risks**: cálculos financieros erróneos, pérdida de datos en sync
   last-write-wins, incompatibilidad de contratos con Cesto/Leson, fuga de
   token/datos financieros.
@@ -21,10 +21,9 @@
   (450 ms); PWA precachea 9 entradas; aviso bundle >500 kB (765,09 kB /
   217,18 kB gzip).
 - **Lint**: no configurado todavía.
-- **Unit tests (sync)**: `npm test` (`src/utils/syncCrypto.test.ts`, runner nativo de Node 24, 11 tests):
-  pairing v2 sin token, prefijos cruzados, legacy v1, rechazo de códigos inválidos, AES-GCM
-  ida/vuelta, sal/IV únicos, frase incorrecta/manipulación, sobre/legacy y `schemaVersion`.
-  Resultado 2026-12-22: **11 passed (~1.0 s)**.
+- **Unit tests (sync)**: `npm test` (`src/utils/syncCrypto.test.ts`, runner nativo de Node 24, 12 tests):
+  pairing/cifrado AES-GCM (ida/vuelta, sal/IV únicos, manipulación, legacy, `schemaVersion`) y cliente API de sync (pairing, GET/PUT, conflicto).
+  Resultado 2026-12-22: **12 passed (~1.0 s)**.
 - **Unit tests (lógica de app)**: pendientes; candidatos `utils/format.ts` (proyección de
   tickets, split de categorías), `utils/sync.ts` (merge/backup/pairing) y
   cálculos de presupuesto/DCA.
@@ -37,7 +36,7 @@ Configurados en `.pos-quality.json` y ejecutables con
 
 | Gate | Command | Evidence 2026-12-22 |
 |---|---|---|
-| test | `npm test` | 11 passed, ~1.0 s |
+| test | `npm test` | 12 passed, ~1.0 s |
 | build | `npm run build` | exit 0, 450 ms |
 
 Comprobaciones del framework: proyecto registrado, Git, secretos, `.env` no

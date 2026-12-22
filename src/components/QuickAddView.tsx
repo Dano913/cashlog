@@ -152,7 +152,7 @@ export const QuickAddView: React.FC<QuickAddViewProps> = ({ onNavigate }) => {
       {/* Shortcut banner to TicketLog module */}
       <div className="rounded-2xl bg-zinc-900/70 border border-zinc-800 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-zinc-400">
-          ¿Vas a registrar una compra del súper? Escanéala en <strong className="text-amber-300">Cesto</strong> y entrará sola aquí por tu Gist.
+          ¿Vas a registrar una compra del súper? Escanéala en <strong className="text-amber-300">Cesto</strong> y entrará sola aquí por el sync de Personal OS.
         </span>
         <a
           href={TICKETLOG_URL}

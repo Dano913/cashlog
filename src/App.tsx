@@ -15,6 +15,7 @@ import { QuickAddView } from './components/QuickAddView';
 import { RecurringView } from './components/RecurringView';
 import { SettingsView } from './components/SettingsView';
 import { FinanceProvider, useFinance } from './context/FinanceContext';
+import { SESSION_KEYS, readSessionValue } from './utils/syncCrypto';
 import { TICKETLOG_URL, type ActiveTab } from './types/finance';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -58,8 +59,8 @@ const CashLogShell: React.FC = () => {
 
   const hasCloudSync = Boolean(
     state.settings.autoCloudSync &&
-      state.settings.githubToken?.trim() &&
-      state.settings.gistId?.trim()
+      readSessionValue(SESSION_KEYS.syncToken).trim() &&
+      readSessionValue(SESSION_KEYS.syncPassphrase).trim()
   );
 
   return (
@@ -136,7 +137,7 @@ const CashLogShell: React.FC = () => {
                 {cloudSyncStatus === 'syncing'
                   ? 'Sincronizando...'
                   : cloudSyncStatus === 'synced'
-                  ? 'Gist al día'
+                  ? 'Personal OS al día'
                   : 'Sync activo'}
               </span>
             </div>

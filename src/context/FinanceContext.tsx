@@ -19,8 +19,8 @@ import type {
   UserSettings,
 } from '../types/finance';
 import { projectTicketLogTransactions, toISODate, uid } from '../utils/format';
-import { mergeFinanceStates, pullGistSync, pushGistSync } from '../utils/sync';
-import { SESSION_KEYS, readSessionValue, writeSessionValue } from '../utils/syncCrypto';
+import { mergeFinanceStates, pullFinanceSync, pushFinanceSync } from '../utils/sync';
+import { SESSION_KEYS, readSessionValue } from '../utils/syncCrypto';
 
 const STORAGE_KEY = 'cashlog_finance_tracker_v1';
 
@@ -77,11 +77,10 @@ interface FinanceContextValue {
 const FinanceContext = createContext<FinanceContextValue | null>(null);
 
 function applySessionSecrets(state: FinanceAppState): FinanceAppState {
-  const sessionToken = readSessionValue(SESSION_KEYS.githubToken);
-  const legacyToken = state.settings.githubToken?.trim();
-  const githubToken = sessionToken || legacyToken || undefined;
-  if (githubToken && !sessionToken) writeSessionValue(SESSION_KEYS.githubToken, githubToken);
-  return { ...state, settings: { ...state.settings, githubToken } };
+  return {
+    ...state,
+    settings: { ...state.settings, githubToken: undefined, gistId: undefined },
+  };
 }
 
 function loadInitialState(): FinanceAppState {
@@ -120,13 +119,13 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const stateRef = useRef(state);
   stateRef.current = state;
   const skipNextAutoPushRef = useRef(false);
+  const syncVersionRef = useRef<number | null>(null);
 
   useEffect(() => {
-    writeSessionValue(SESSION_KEYS.githubToken, state.settings.githubToken?.trim() ?? '');
     try {
       const persisted = {
         ...state,
-        settings: { ...state.settings, githubToken: undefined },
+        settings: { ...state.settings, githubToken: undefined, gistId: undefined },
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(persisted));
     } catch {
@@ -137,15 +136,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const syncCloud = useCallback(
     async (mode: 'push' | 'pull' | 'auto'): Promise<{ ok: boolean; msg: string }> => {
       const current = stateRef.current;
-      const token = current.settings.githubToken?.trim() ?? '';
-      const gistId = current.settings.gistId?.trim() ?? '';
-
+      const token = readSessionValue(SESSION_KEYS.syncToken).trim();
       const passphrase = readSessionValue(SESSION_KEYS.syncPassphrase).trim();
       if (!token) {
-        return {
-          ok: false,
-          msg: 'Introduce tu Token de GitHub (permiso "gist") para sincronizar.',
-        };
+        return { ok: false, msg: 'Empareja este dispositivo en Ajustes con un código de un solo uso.' };
       }
       if (!passphrase) {
         return {
@@ -156,30 +150,12 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
       setCloudSyncStatus('syncing');
 
-      if (!gistId) {
-        const created = await pushGistSync(token, '', current, passphrase);
-        if (created.ok && created.gistId) {
-          skipNextAutoPushRef.current = true;
-          setState((prev) => ({
-            ...prev,
-            settings: { ...prev.settings, gistId: created.gistId },
-          }));
-          setCloudSyncStatus('synced');
-          const msg = `Gist privado creado (${created.gistId.slice(0, 8)}…). Usa este mismo Gist en TicketLog.`;
-          setCloudSyncMessage(msg);
-          return { ok: true, msg };
-        }
-        setCloudSyncStatus('error');
-        const msg = created.error ?? 'Error al crear Gist.';
-        setCloudSyncMessage(msg);
-        return { ok: false, msg };
-      }
-
       if (mode === 'push') {
-        const res = await pushGistSync(token, gistId, current, passphrase);
+        const res = await pushFinanceSync(token, current, passphrase, syncVersionRef.current ?? 0);
         if (res.ok) {
+          syncVersionRef.current = res.version ?? syncVersionRef.current;
           setCloudSyncStatus('synced');
-          const msg = 'Datos de Velt guardados en GitHub Gist.';
+          const msg = 'Datos de Velt guardados en Personal OS.';
           setCloudSyncMessage(msg);
           return { ok: true, msg };
         }
@@ -190,21 +166,22 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       if (mode === 'pull') {
-        const res = await pullGistSync(token, gistId, passphrase);
+        const res = await pullFinanceSync(token, passphrase);
         if (res.ok && res.state) {
+          syncVersionRef.current = res.version ?? null;
           skipNextAutoPushRef.current = true;
           setState((prev) => ({
             ...res.state!,
             connectedModules: res.connectedModules ?? prev.connectedModules,
             settings: {
               ...res.state!.settings,
-              githubToken: prev.settings.githubToken,
-              gistId: prev.settings.gistId || gistId,
+              githubToken: undefined,
+              gistId: undefined,
             },
           }));
           setCloudSyncStatus('synced');
           const tkCount = res.connectedModules?.tickets?.receipts.length ?? 0;
-          const msg = `Sincronizado desde Gist${tkCount > 0 ? ` (${tkCount} tickets de TicketLog conectados)` : ''}.`;
+          const msg = `Sincronizado desde Personal OS${tkCount > 0 ? ` (${tkCount} tickets de Cesto conectados)` : ''}.`;
           setCloudSyncMessage(msg);
           return { ok: true, msg };
         }
@@ -214,29 +191,52 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
             connectedModules: res.connectedModules ?? current.connectedModules,
           };
           skipNextAutoPushRef.current = true;
-          setState(nextState);
-          const initPush = await pushGistSync(token, gistId, nextState, passphrase);
+          const initPush = await pushFinanceSync(token, nextState, passphrase, 0);
           if (initPush.ok) {
+            syncVersionRef.current = initPush.version ?? null;
+            setState(nextState);
             setCloudSyncStatus('synced');
             const tkCount = res.connectedModules?.tickets?.receipts.length ?? 0;
-            const msg = `Velt conectado al Gist compartido${tkCount > 0 ? ` · ${tkCount} tickets de TicketLog importados` : ''}.`;
+            const msg = `Velt conectado a Personal OS${tkCount > 0 ? ` · ${tkCount} tickets de Cesto importados` : ''}.`;
             setCloudSyncMessage(msg);
             return { ok: true, msg };
           }
         }
         setCloudSyncStatus('error');
-        const msg = res.error ?? 'No se pudo leer el Gist.';
+        const msg = res.error ?? 'No se pudo leer Personal OS.';
         setCloudSyncMessage(msg);
         return { ok: false, msg };
       }
 
-      // Auto mode: pull cashlog + sibling modules (TicketLog / Turnos), merge, push cashlog
-      const pullRes = await pullGistSync(token, gistId, passphrase);
+      // Auto mode: pull cashlog + sibling modules (tickets / shifts), merge, push cashlog
+      const pullRes = await pullFinanceSync(token, passphrase);
       if (!pullRes.ok) {
         setCloudSyncStatus('error');
-        const msg = pullRes.error ?? 'Error al conectar con GitHub Gist.';
+        const msg = pullRes.error ?? 'Error al conectar con Personal OS.';
         setCloudSyncMessage(msg);
         return { ok: false, msg };
+      }
+
+      if (pullRes.notInitialized) {
+        const nextState: FinanceAppState = {
+          ...current,
+          connectedModules: pullRes.connectedModules ?? current.connectedModules,
+        };
+        const pushInit = await pushFinanceSync(token, nextState, passphrase, 0);
+        if (!pushInit.ok) {
+          setCloudSyncStatus('error');
+          const msg = pushInit.error ?? 'Error guardando en Personal OS.';
+          setCloudSyncMessage(msg);
+          return { ok: false, msg };
+        }
+        syncVersionRef.current = pushInit.version ?? null;
+        skipNextAutoPushRef.current = true;
+        setState(nextState);
+        setCloudSyncStatus('synced');
+        const tkCount = pullRes.connectedModules?.tickets?.receipts.length ?? 0;
+        const msg = `Velt conectado a Personal OS${tkCount > 0 ? ` · ${tkCount} tickets de Cesto integrados` : ''}.`;
+        setCloudSyncMessage(msg);
+        return { ok: true, msg };
       }
 
       const merged = pullRes.state
@@ -244,33 +244,33 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         : { ...current, connectedModules: pullRes.connectedModules ?? current.connectedModules };
 
       skipNextAutoPushRef.current = true;
-      setState(merged);
-
-      const pushRes = await pushGistSync(token, gistId, merged, passphrase);
+      const pushRes = await pushFinanceSync(token, merged, passphrase, pullRes.version ?? 0);
       if (pushRes.ok) {
+        syncVersionRef.current = pushRes.version ?? null;
+        setState(merged);
         setCloudSyncStatus('synced');
         const tkCount = pullRes.connectedModules?.tickets?.receipts.length ?? 0;
-        const msg = `Gist al día${tkCount > 0 ? ` · ${tkCount} tickets de TicketLog integrados` : ''}.`;
+        const msg = `Personal OS al día${tkCount > 0 ? ` · ${tkCount} tickets de Cesto integrados` : ''}.`;
         setCloudSyncMessage(msg);
         return { ok: true, msg };
       }
       setCloudSyncStatus('error');
-      return { ok: false, msg: pushRes.error ?? 'Error guardando en Gist.' };
+      return { ok: false, msg: pushRes.error ?? 'Error guardando en Personal OS.' };
     },
     []
   );
 
   useEffect(() => {
-    const token = stateRef.current.settings.githubToken?.trim() ?? '';
-    const gistId = stateRef.current.settings.gistId?.trim() ?? '';
-    const hasPassphrase = () => Boolean(readSessionValue(SESSION_KEYS.syncPassphrase).trim());
-    if (stateRef.current.settings.autoCloudSync && token && gistId && hasPassphrase()) {
+    const hasCredentials = () =>
+      Boolean(
+        readSessionValue(SESSION_KEYS.syncToken).trim() &&
+          readSessionValue(SESSION_KEYS.syncPassphrase).trim()
+      );
+    if (stateRef.current.settings.autoCloudSync && hasCredentials()) {
       void syncCloud('auto');
     }
     const onFocus = () => {
-      const t = stateRef.current.settings.githubToken?.trim() ?? '';
-      const g = stateRef.current.settings.gistId?.trim() ?? '';
-      if (stateRef.current.settings.autoCloudSync && t && g && hasPassphrase()) {
+      if (stateRef.current.settings.autoCloudSync && hasCredentials()) {
         void syncCloud('auto');
       }
     };
@@ -279,21 +279,23 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [syncCloud]);
 
   useEffect(() => {
-    const token = state.settings.githubToken?.trim() ?? '';
-    const gistId = state.settings.gistId?.trim() ?? '';
+    const token = readSessionValue(SESSION_KEYS.syncToken).trim();
     const passphrase = readSessionValue(SESSION_KEYS.syncPassphrase).trim();
-    if (!state.settings.autoCloudSync || !token || !gistId || !passphrase) return;
+    if (!state.settings.autoCloudSync || !token || !passphrase) return;
     if (skipNextAutoPushRef.current) {
       skipNextAutoPushRef.current = false;
       return;
     }
     const timer = window.setTimeout(() => {
-      void pushGistSync(token, gistId, stateRef.current, passphrase).then((res) => {
-        if (res.ok) setCloudSyncStatus('synced');
+      void pushFinanceSync(token, stateRef.current, passphrase, syncVersionRef.current ?? 0).then((res) => {
+        if (res.ok) {
+          syncVersionRef.current = res.version ?? syncVersionRef.current;
+          setCloudSyncStatus('synced');
+        }
       });
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [state.updatedAt, state.settings.autoCloudSync, state.settings.githubToken, state.settings.gistId]);
+  }, [state.updatedAt, state.settings.autoCloudSync]);
 
   const payslipMap = useMemo(() => {
     const map = new Map<string, PayslipRecord>();
@@ -496,8 +498,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       connectedModules: prev.connectedModules,
       settings: {
         ...createEmptyState().settings,
-        githubToken: prev.settings.githubToken,
-        gistId: prev.settings.gistId,
+        githubToken: undefined,
+        gistId: undefined,
       },
     }));
   }, []);
@@ -505,7 +507,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const exportBackupJSON = useCallback(() => {
     const safe: FinanceAppState = {
       ...stateRef.current,
-      settings: { ...stateRef.current.settings, githubToken: undefined },
+      settings: { ...stateRef.current.settings, githubToken: undefined, gistId: undefined },
     };
     return JSON.stringify(safe, null, 2);
   }, []);
@@ -519,8 +521,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       connectedModules: prev.connectedModules,
       settings: {
         ...incoming.settings,
-        githubToken: prev.settings.githubToken,
-        gistId: prev.settings.gistId || incoming.settings?.gistId,
+        githubToken: undefined,
+        gistId: undefined,
       },
     }));
   }, []);

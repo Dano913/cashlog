@@ -19,7 +19,7 @@
 - **Estado**: `FinanceContext.tsx` (~558) con `localStorage`
   (`cashlog_finance_tracker_v1`).
 - **Lógica**: `utils/format.ts` (~213; proyección de tickets, categorías,
-  formato), `utils/sync.ts` (~347; Gist/merge/emparejamiento).
+  formato), `utils/sync.ts` (+347; sync Personal OS, merge y hermanos).
 - **Datos/tipos**: `data/defaults.ts` (~312), `types/finance.ts` (~201).
 - **Despliegue**: GitHub Pages vía `publicar.sh` (`gh-pages`, `push --force`);
   PWA con service worker.
@@ -37,17 +37,10 @@
 
 ## 4. Data and security
 
-- Persistencia local en navegador; backup `CASHLOG1:`; PWA offline.
-- Gist privado compartido con Cesto y Leson (mismo token/Gist):
-  `cashlog_finance_sync.json`, `tickets_compra.json`,
-  `turnos_nominas.json`.
-- Riesgos: token GitHub en `localStorage`; pairing
-  `CASHLOGPAIR:`/`TICKETLOGPAIR:`/`SHIFTLOGPAIR:` Base64 con
-  `{token, gistId}` (no cifrado); datos financieros/nóminas en Gist sin
-  cifrado; acoplamiento de contratos entre 3 apps sin versionado formal.
-- Sin secretos en Git; localStorage/Gist fuera de `backup-nucleo`.
-
-- **Fase 1 ADR-007 (2026-12-22)**: pairing v2 (`CASHLOGPAIR:`) solo con `{v:2, g}` (sin token); códigos legacy v1 aceptados temporalmente con aviso; contenido del Gist cifrado AES-GCM/PBKDF2-SHA256 con sobre versionado `pos-sync` (`schemaVersion: 1`); token y frase de cifrado se guardan solo en `sessionStorage` (se migran desde `localStorage` y se eliminan de ahí). Los archivos hermanos (Cesto/Leson) se descifran con la misma frase.
+- Persistencia local en navegador; export/import JSON manual; PWA offline.
+- **Sync Personal OS (Fase 2 ADR-007/ADR-008)**: `POST /auth/pair` con código de un solo uso generado en el PC (`pos sync pair --device "..." --scope cashlog --scope tickets:ro --scope shifts:ro`) → token de dispositivo con scopes guardado solo en `sessionStorage`; `GET/PUT /sync/cashlog` versionado (`baseVersion` → 409) con payload cifrado AES-GCM 256 + PBKDF2-SHA256 (sobre `pos-sync` v1, `schemaVersion: 1`) y frase de cifrado en `sessionStorage` (misma en Leson/Cesto/Velt para compartir datos). Velt lee además `tickets` y `shifts` con scopes `:ro`. La app ya no usa GitHub Gist ni tokens de terceros.
+- Servicio backend: `https://cachyos-dano.taildff672.ts.net:11443` (Tailscale, solo tailnet), auth central mínima, tokens revocables y auditoría (ver `docs/architecture/sync-service.md` del framework).
+- Riesgos residuales: token/frase en `sessionStorage` (se pierden al cerrar la pestaña; exposición ante XSS mientras siga abierta); n/a (sin IA) a IA de terceros solo con opt-in; sin OIDC/MFA ni PostgreSQL todavía (evolución Fase 3/4).
 
 ## 5. Quality attributes
 
@@ -62,8 +55,8 @@
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Pairing Base64 expone token/Gist | Alto | Rediseño sync/pairing (propuesta común) |
-| Datos financieros/nóminas sin cifrar | Alto | Cifrado cliente o backend propio |
+| Token/frase en sesión expuestos ante XSS | Medio | sessionStorage + HTTPS Tailscale; no persistir en localStorage |
+| Datos financieros/nóminas en tránsito/reposo | Medio | TLS Tailscale + cifrado AES-GCM cliente |
 | Sin lint ni tests | Medio | Añadir oxlint/Vitest en próxima tarea |
 | Monolitos (`DashboardView`, `FinanceContext`) | Medio | Refactor incremental con tests |
 | Contratos Gist sin versionar | Medio | Esquema/versionado común con Cesto y Leson |

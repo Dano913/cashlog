@@ -47,6 +47,8 @@
   cifrado; acoplamiento de contratos entre 3 apps sin versionado formal.
 - Sin secretos en Git; localStorage/Gist fuera de `backup-nucleo`.
 
+- **Fase 1 ADR-007 (2026-12-22)**: pairing v2 (`CASHLOGPAIR:`) solo con `{v:2, g}` (sin token); códigos legacy v1 aceptados temporalmente con aviso; contenido del Gist cifrado AES-GCM/PBKDF2-SHA256 con sobre versionado `pos-sync` (`schemaVersion: 1`); token y frase de cifrado se guardan solo en `sessionStorage` (se migran desde `localStorage` y se eliminan de ahí). Los archivos hermanos (Cesto/Leson) se descifran con la misma frase.
+
 ## 5. Quality attributes
 
 | Attribute | Approach | Verification |

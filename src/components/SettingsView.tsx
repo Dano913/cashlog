@@ -27,6 +27,7 @@ import {
   SHIFTS_GIST_FILENAME,
   TICKETS_GIST_FILENAME,
 } from '../utils/sync';
+import { SESSION_KEYS, readSessionValue, writeSessionValue } from '../utils/syncCrypto';
 
 interface SettingsViewProps {
   canInstallPWA: boolean;
@@ -51,6 +52,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const [pasteCode, setPasteCode] = useState('');
   const [pairCodeInput, setPairCodeInput] = useState('');
+  const [passphraseInput, setPassphraseInput] = useState(
+    readSessionValue(SESSION_KEYS.syncPassphrase)
+  );
   const [confirmReset, setConfirmReset] = useState(false);
 
   const handleCloudAction = async (mode: 'push' | 'pull' | 'auto') => {
@@ -59,21 +63,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
   };
 
   const handleCopyPairingCode = async () => {
-    const token = state.settings.githubToken?.trim() ?? '';
     const gistId = state.settings.gistId?.trim() ?? '';
-    if (!token || !gistId) {
+    if (!gistId) {
       setFeedback({
         type: 'err',
-        msg: 'Conecta primero tu Token de GitHub y Gist ID para generar el código de vinculación.',
+        msg: 'Conecta primero tu Gist ID para generar el código de vinculación.',
       });
       return;
     }
     try {
-      const code = encodeGistPairingCode(token, gistId);
+      const code = encodeGistPairingCode(gistId);
       await navigator.clipboard.writeText(code);
       setFeedback({
         type: 'ok',
-        msg: 'Código CASHLOGPAIR copiado. Pégalo en TicketLog o en tu móvil para conectar el mismo Gist en 1 toque.',
+        msg: 'Código CASHLOGPAIR v2 copiado (solo Gist ID, sin token). Introduce tu token y la frase de cifrado en el otro dispositivo.',
       });
     } catch {
       setFeedback({ type: 'err', msg: 'No se pudo copiar al portapapeles.' });
@@ -84,12 +87,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     e.preventDefault();
     if (!pairCodeInput.trim()) return;
     try {
-      const { token, gistId } = decodeGistPairingCode(pairCodeInput);
-      updateSettings({ githubToken: token, gistId, autoCloudSync: true });
+      const decoded = decodeGistPairingCode(pairCodeInput);
+      updateSettings({
+        ...(decoded.legacyToken ? { githubToken: decoded.legacyToken } : {}),
+        gistId: decoded.gistId,
+        autoCloudSync: true,
+      });
       setPairCodeInput('');
       setFeedback({
         type: 'ok',
-        msg: '¡Gist compartido vinculado! Pulsa "Sincronizar ahora" para traer tus datos y tickets.',
+        msg: decoded.isLegacy
+          ? 'Código antiguo: incluía tu token y se ha importado. Rota ese token y genera un código nuevo (solo Gist ID). Introduce la frase de cifrado y pulsa "Sincronizar ahora".'
+          : 'Gist vinculado (solo Gist ID). Introduce tu token de GitHub y la frase de cifrado en este dispositivo y pulsa "Sincronizar ahora".',
       });
     } catch (err) {
       setFeedback({
@@ -148,9 +157,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
     e.target.value = '';
   };
 
-  const hasGistReady = Boolean(
-    state.settings.githubToken?.trim() && state.settings.gistId?.trim()
-  );
+  const hasGistReady = Boolean(state.settings.gistId?.trim());
   const ticketCount = state.connectedModules?.tickets?.receipts.length ?? 0;
   const hasShifts = Boolean(state.connectedModules?.shifts?.summaryByMonth);
 
@@ -286,10 +293,33 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ canInstallPWA, onIns
           </span>
         </div>
 
+        <p className="text-xs text-zinc-400">
+          Los datos del Gist se guardan cifrados (AES-GCM). Usa la <strong>misma frase de cifrado</strong> en Velt, Cesto y Leson; el token de GitHub se introduce en cada dispositivo y no viaja en el código de vinculación.
+        </p>
+
+        <div>
+          <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
+            Frase de cifrado compartida (misma en Velt, Cesto y Leson; solo en esta pestaña)
+          </label>
+          <input
+            type="password"
+            value={passphraseInput}
+            onChange={(e) => {
+              setPassphraseInput(e.target.value);
+              writeSessionValue(SESSION_KEYS.syncPassphrase, e.target.value.trim());
+            }}
+            placeholder="Frase de cifrado del sync (no se guarda en disco)"
+            className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-sm text-white focus:outline-none focus:border-sky-400"
+          />
+          <p className="mt-1 text-[11px] text-zinc-500">
+            Obligatoria para leer/escribir el Gist. Si la pierdes, no podrás descifrar los datos remotos; guarda una copia en Vaultwarden.
+          </p>
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block text-[11px] font-semibold text-zinc-400 mb-1">
-              GitHub Token (permiso gist)
+              GitHub Token (permiso gist; solo en esta pestaña)
             </label>
             <input
               type="password"

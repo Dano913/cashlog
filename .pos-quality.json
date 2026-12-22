@@ -1,5 +1,6 @@
 {
   "gates": {
+    "test": "npm test",
     "build": "npm run build"
   },
   "timeout_seconds": 300

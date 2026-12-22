@@ -3,6 +3,15 @@ import type {
   ExternalTicketsData,
   FinanceAppState,
 } from '../types/finance';
+import {
+  SYNC_SCHEMA_VERSION,
+  assertSupportedSchemaVersion,
+  decodePairingCodeAny,
+  decryptRemoteJson,
+  encodePairingCodeV2,
+  serializeEncryptedJson,
+  type DecodedPairingCode,
+} from './syncCrypto';
 
 const SYNC_PREFIX = 'CASHLOG1:';
 const PAIR_PREFIX = 'CASHLOGPAIR:';
@@ -10,8 +19,11 @@ export const FINANCE_GIST_FILENAME = 'cashlog_finance_sync.json';
 export const TICKETS_GIST_FILENAME = 'tickets_compra.json';
 export const SHIFTS_GIST_FILENAME = 'turnos_nominas.json';
 
-function sanitizeStateForRemote(state: FinanceAppState): FinanceAppState {
+function sanitizeStateForRemote(
+  state: FinanceAppState
+): FinanceAppState & { schemaVersion: number } {
   return {
+    schemaVersion: SYNC_SCHEMA_VERSION,
     version: 2,
     updatedAt: state.updatedAt ?? Date.now(),
     hasDemoData: state.hasDemoData,
@@ -29,29 +41,13 @@ function sanitizeStateForRemote(state: FinanceAppState): FinanceAppState {
   };
 }
 
-/** Encodes { token, gistId } into a 1-paste pairing code compatible with CashLog & TicketLog */
-export function encodeGistPairingCode(token: string, gistId: string): string {
-  const payload = JSON.stringify({ t: token.trim(), g: gistId.trim() });
-  return `${PAIR_PREFIX}${btoa(payload)}`;
+/** El código v2 solo transfiere el Gist ID (nunca el token ni la frase). */
+export function encodeGistPairingCode(gistId: string): string {
+  return encodePairingCodeV2(PAIR_PREFIX, gistId);
 }
 
-export function decodeGistPairingCode(raw: string): { token: string; gistId: string } {
-  const trimmed = raw.trim();
-  const b64 = trimmed.startsWith(PAIR_PREFIX)
-    ? trimmed.slice(PAIR_PREFIX.length)
-    : trimmed.startsWith('TICKETLOGPAIR:')
-    ? trimmed.slice('TICKETLOGPAIR:'.length)
-    : trimmed.startsWith('SHIFTLOGPAIR:')
-    ? trimmed.slice('SHIFTLOGPAIR:'.length)
-    : '';
-  if (!b64) {
-    throw new Error('Pega un código CASHLOGPAIR:..., TICKETLOGPAIR:... o SHIFTLOGPAIR:...');
-  }
-  const decoded = JSON.parse(atob(b64)) as { t?: string; g?: string };
-  if (!decoded.t || !decoded.g) {
-    throw new Error('Código de vinculación incompleto.');
-  }
-  return { token: decoded.t, gistId: decoded.g };
+export function decodeGistPairingCode(raw: string): DecodedPairingCode {
+  return decodePairingCodeAny(raw);
 }
 
 export function mergeFinanceStates(
@@ -175,6 +171,7 @@ export interface GistSyncResult {
     shifts?: ExternalShiftsData | null;
   };
   notInitialized?: boolean;
+  legacyPlaintext?: boolean;
   gistId?: string;
   error?: string;
 }
@@ -190,13 +187,27 @@ function ghHeaders(token: string): Record<string, string> {
 export async function pushGistSync(
   token: string,
   gistId: string,
-  state: FinanceAppState
+  state: FinanceAppState,
+  passphrase: string
 ): Promise<GistSyncResult> {
   if (!token.trim()) {
     return { ok: false, error: 'Introduce tu token de GitHub con permiso "gist".' };
   }
+  if (!passphrase.trim()) {
+    return { ok: false, error: 'Configura la frase de cifrado de sincronización en Ajustes.' };
+  }
 
   const safe = sanitizeStateForRemote({ ...state, settings: { ...state.settings, gistId } });
+
+  let content: string;
+  try {
+    content = await serializeEncryptedJson(safe, passphrase);
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo cifrar el contenido.',
+    };
+  }
 
   if (!gistId.trim()) {
     try {
@@ -204,10 +215,10 @@ export async function pushGistSync(
         method: 'POST',
         headers: ghHeaders(token),
         body: JSON.stringify({
-          description: 'Ecosistema Personal — Datos privados sincronizados (CashLog + TicketLog + Turnos)',
+          description: 'Ecosistema Personal — Datos privados cifrados (Velt + Cesto + Leson)',
           public: false,
           files: {
-            [FINANCE_GIST_FILENAME]: { content: JSON.stringify(safe, null, 2) },
+            [FINANCE_GIST_FILENAME]: { content },
           },
         }),
       });
@@ -234,7 +245,7 @@ export async function pushGistSync(
       headers: ghHeaders(token),
       body: JSON.stringify({
         files: {
-          [FINANCE_GIST_FILENAME]: { content: JSON.stringify(safe, null, 2) },
+          [FINANCE_GIST_FILENAME]: { content },
         },
       }),
     });
@@ -259,13 +270,19 @@ export async function pushGistSync(
 
 /**
  * Pulls cashlog_finance_sync.json AND automatically reads sibling module files
- * (tickets_compra.json from TicketLog, turnos_nominas.json from ShiftLog) in the same Gist!
+ * (tickets_compra.json from Cesto, turnos_nominas.json from Leson) in the same Gist.
+ * Admite datos cifrados (misma frase) o legacy en claro para migrarlos al siguiente push.
  */
-export async function pullGistSync(token: string, gistId: string): Promise<GistSyncResult> {
+export async function pullGistSync(
+  token: string,
+  gistId: string,
+  passphrase: string
+): Promise<GistSyncResult> {
   if (!token.trim() || !gistId.trim()) {
     return { ok: false, error: 'Configura tu Token de GitHub y Gist ID primero.' };
   }
 
+  let files: Record<string, { content?: string }>;
   try {
     const res = await fetch(`https://api.github.com/gists/${gistId.trim()}`, {
       method: 'GET',
@@ -286,62 +303,78 @@ export async function pullGistSync(token: string, gistId: string): Promise<GistS
     const data = (await res.json()) as {
       files?: Record<string, { content?: string }>;
     };
-    const files = data.files ?? {};
-
-    // 1. Parse sibling module: tickets_compra.json (TicketLog)
-    let tickets: ExternalTicketsData | null = null;
-    const ticketsRaw = files[TICKETS_GIST_FILENAME]?.content;
-    if (ticketsRaw) {
-      try {
-        const parsedTk = JSON.parse(ticketsRaw) as ExternalTicketsData;
-        if (parsedTk && Array.isArray(parsedTk.receipts)) {
-          tickets = {
-            updatedAt: parsedTk.updatedAt ?? Date.now(),
-            receipts: parsedTk.receipts,
-          };
-        }
-      } catch {
-        // ignore malformed sibling file
-      }
-    }
-
-    // 2. Parse sibling module: turnos_nominas.json (ShiftLog)
-    let shifts: ExternalShiftsData | null = null;
-    const shiftsRaw = files[SHIFTS_GIST_FILENAME]?.content;
-    if (shiftsRaw) {
-      try {
-        const parsedSh = JSON.parse(shiftsRaw) as ExternalShiftsData;
-        if (parsedSh && typeof parsedSh === 'object') {
-          shifts = parsedSh;
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    // 3. Parse CashLog core file
-    const financeRaw = files[FINANCE_GIST_FILENAME]?.content;
-    if (!financeRaw) {
-      return {
-        ok: true,
-        notInitialized: true,
-        gistId: gistId.trim(),
-        connectedModules: { tickets, shifts },
-      };
-    }
-
-    const remote = JSON.parse(financeRaw) as FinanceAppState;
-    if (!remote || !Array.isArray(remote.transactions)) {
-      return { ok: false, error: 'El contenido de cashlog_finance_sync.json no es válido.' };
-    }
-
-    return {
-      ok: true,
-      state: remote,
-      connectedModules: { tickets, shifts },
-      gistId: gistId.trim(),
-    };
+    files = data.files ?? {};
   } catch {
     return { ok: false, error: 'Sin conexión con GitHub.' };
   }
+
+  // 1. Parse sibling module: tickets_compra.json (Cesto)
+  let tickets: ExternalTicketsData | null = null;
+  const ticketsRaw = files[TICKETS_GIST_FILENAME]?.content;
+  if (ticketsRaw) {
+    try {
+      const parsed = await decryptRemoteJson<ExternalTicketsData>(ticketsRaw, passphrase);
+      assertSupportedSchemaVersion(parsed.data);
+      if (parsed.data && Array.isArray(parsed.data.receipts)) {
+        tickets = {
+          updatedAt: parsed.data.updatedAt ?? Date.now(),
+          receipts: parsed.data.receipts,
+        };
+      }
+    } catch {
+      // ignore malformed or undecryptable sibling file
+    }
+  }
+
+  // 2. Parse sibling module: turnos_nominas.json (Leson)
+  let shifts: ExternalShiftsData | null = null;
+  const shiftsRaw = files[SHIFTS_GIST_FILENAME]?.content;
+  if (shiftsRaw) {
+    try {
+      const parsed = await decryptRemoteJson<ExternalShiftsData>(shiftsRaw, passphrase);
+      assertSupportedSchemaVersion(parsed.data);
+      if (parsed.data && typeof parsed.data === 'object') {
+        shifts = parsed.data;
+      }
+    } catch {
+      // ignore malformed or undecryptable sibling file
+    }
+  }
+
+  // 3. Parse core finance file
+  const financeRaw = files[FINANCE_GIST_FILENAME]?.content;
+  if (!financeRaw) {
+    return {
+      ok: true,
+      notInitialized: true,
+      gistId: gistId.trim(),
+      connectedModules: { tickets, shifts },
+    };
+  }
+
+  let remote: FinanceAppState;
+  let legacyPlaintext = false;
+  try {
+    const parsed = await decryptRemoteJson<FinanceAppState>(financeRaw, passphrase);
+    assertSupportedSchemaVersion(parsed.data);
+    remote = parsed.data;
+    legacyPlaintext = parsed.legacyPlaintext;
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'No se pudo descifrar el Gist.',
+    };
+  }
+
+  if (!remote || !Array.isArray(remote.transactions)) {
+    return { ok: false, error: 'El contenido de cashlog_finance_sync.json no es válido.' };
+  }
+
+  return {
+    ok: true,
+    state: remote,
+    connectedModules: { tickets, shifts },
+    gistId: gistId.trim(),
+    legacyPlaintext,
+  };
 }

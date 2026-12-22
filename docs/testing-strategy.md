@@ -18,10 +18,14 @@
 ## 3. Test levels
 
 - **Build**: `npm run build` (`tsc -b && vite build`) — OK el 2026-12-22
-  (457 ms); PWA precachea 9 entradas; aviso bundle >500 kB (759,70 kB /
-  215,50 kB gzip).
+  (450 ms); PWA precachea 9 entradas; aviso bundle >500 kB (765,09 kB /
+  217,18 kB gzip).
 - **Lint**: no configurado todavía.
-- **Unit tests**: no existen; candidatos `utils/format.ts` (proyección de
+- **Unit tests (sync)**: `npm test` (`src/utils/syncCrypto.test.ts`, runner nativo de Node 24, 11 tests):
+  pairing v2 sin token, prefijos cruzados, legacy v1, rechazo de códigos inválidos, AES-GCM
+  ida/vuelta, sal/IV únicos, frase incorrecta/manipulación, sobre/legacy y `schemaVersion`.
+  Resultado 2026-12-22: **11 passed (~1.0 s)**.
+- **Unit tests (lógica de app)**: pendientes; candidatos `utils/format.ts` (proyección de
   tickets, split de categorías), `utils/sync.ts` (merge/backup/pairing) y
   cálculos de presupuesto/DCA.
 - **Manual**: validación UI/importaciones pendiente.
@@ -33,7 +37,8 @@ Configurados en `.pos-quality.json` y ejecutables con
 
 | Gate | Command | Evidence 2026-12-22 |
 |---|---|---|
-| build | `npm run build` | exit 0, 457 ms |
+| test | `npm test` | 11 passed, ~1.0 s |
+| build | `npm run build` | exit 0, 450 ms |
 
 Comprobaciones del framework: proyecto registrado, Git, secretos, `.env` no
 trackeado, `git diff --check`, documentación mínima.
@@ -42,6 +47,7 @@ trackeado, `git diff --check`, documentación mínima.
 
 ```bash
 cd ~/Documentos/GitHub/cashlog
+npm test
 npm run build
 cd ~/personal-os-engineering
 ./pos project verify cashlog
@@ -64,6 +70,6 @@ cd ~/personal-os-engineering
   financiero/importación incorrecta; alta si expone token/Gist.
 - **Pending coverage**:
   - Añadir oxlint y gate `lint`.
-  - Tests unitarios de `format.ts`, `sync.ts` y presupuestos/DCA.
+  - Tests unitarios de `format.ts`, merge/descifrado de hermanos en `sync.ts` y presupuestos/DCA (pairing/cifrado ya cubiertos en `syncCrypto.test.ts`).
   - Tests de contrato de los tres JSON del Gist con Cesto y Leson.
   - Validación manual UI/PWA y CI futuro.
